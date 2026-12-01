@@ -32,6 +32,7 @@ static constexpr uint8_t envFrequencyFineRegister = 0x0B;
 static constexpr uint8_t envFrequencyRoughRegister = 0x0C;
 static constexpr uint8_t envShapeControlRegister = 0x0D;
 
+static constexpr uint8_t releaseEnvelopeValue = 0x00;
 
 struct RegisterWrite {
   uint8_t address;
@@ -143,8 +144,13 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   std::string output2NameString;
 
   // latch envelope trigger requests at sample rate, then send at MIDI control rate
+  // similar with the gate.  Track last event by sample rate.
   dsp::SchmittTrigger envelopeTrigger;
-  bool envelopeTriggerPending = false;  
+  dsp::SchmittTrigger envelopeGate;
+  bool envelopeTriggerPending = false;
+  bool envelopeGateChanged = false;
+  bool envelopeGateHigh = false;
+
 
   Zoxnoxious2203SSG() {
     setParticipant(this);
@@ -203,10 +209,27 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
   void pullSamples(const rack::engine::Module::ProcessArgs &args, dsp::Frame<maxAudioChannels> &sharedFrame, int offset) override {
 
+    // | Events between pullMidi() calls        | Final gate state | Action |
+    // |---                                     |---               | ---|
+    // | Gate rises                             | High             | Attack |
+    // | Gate falls                             | Low              | Release |
+    // | Gate rises, then falls                 | Low              | Release |
+    // | Gate falls, then rises                 | High             | Attack |
+    // | Trigger fires and gate falls           | Low              | Release |
+    // | Trigger fires and gate rises           | High             | Attack |
+    // | Trigger fires while gate remains high  | High             | Retrigger |
+
     if (envelopeTrigger.process(inputs[ENV_TRIGGER_INPUT].getVoltage(), 0.1f, 1.f)) {
       envelopeTriggerPending = true;
     }
 
+    // Process gate and detect either edge.
+    envelopeGate.process(inputs[ENV_GATE_INPUT].getVoltage(), 0.1f, 1.f);
+    const bool gateHigh = envelopeGate.isHigh();
+    if (gateHigh != envelopeGateHigh) {
+      envelopeGateHigh = gateHigh;
+      envelopeGateChanged = true;
+    }
   }
 
 
@@ -236,15 +259,21 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     appendPeriod(chCFineRegister, chCRoughRegister, buildTonePeriod(2),
                  ssgWrites, writeCount);
 
+    // envelope logic.
+    const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
+    const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
+    const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : buildEnvelopeRegister();
+    const uint16_t effectivePeriod = releasing ?
+      buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT) :
+      buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
+
     appendPeriod(envFrequencyFineRegister, envFrequencyRoughRegister,
-                 buildEnvPeriod(), ssgWrites, writeCount);
+                 effectivePeriod, ssgWrites, writeCount);
 
-    appendIfChanged(envShapeControlRegister,
-                    buildEnvelopeRegister(),
-                    ssgWrites, writeCount, envelopeTriggerPending);
-    
+    appendIfChanged(envShapeControlRegister, effectiveShape,
+                    ssgWrites, writeCount, forceWrite);
 
-
+    // all registers calculated.  Send anything that changed or requires a write.
     if (writeCount == 0) {
       return false;
     }
@@ -258,7 +287,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     }
 
     envelopeTriggerPending = false;
-
+    envelopeGateChanged = false;
     return true;
   }
 
@@ -314,10 +343,10 @@ private:
     return static_cast<uint16_t>(std::round(clamp(period, 1.f, ssgMaxTonePeriod)));
   }
 
-  uint16_t buildEnvPeriod() {
+  uint16_t buildEnvPeriod(ParamId paramId, InputId inputId) {
     // env is 16 bits so it's handled a tad differently.
-    const float periodBias = params[ENV_PERIOD_KNOB_PARAM].getValue() * 16.f;
-    const float periodOffset = inputs[ENV_PERIOD_INPUT].getVoltage();
+    const float periodBias = params[paramId].getValue() * 16.f;
+    const float periodOffset = inputs[inputId].getVoltage();
     const float exponent = clamp(periodBias + periodOffset, 0.f, 16.f);
     const float period = std::exp2(exponent);
 
