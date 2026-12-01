@@ -1,0 +1,479 @@
+#include <array>
+
+#include "plugin.hpp"
+#include "constants.hpp"
+#include "modulehelpers.hpp"
+#include "zcomponentlib.hpp"
+#include "TurnsCountingKnob.hpp"
+#include "ParticipantAdapter.hpp"
+
+namespace zox {
+
+static constexpr float ym2203MasterClock = 3579500.f;
+static constexpr float ssgToneDivider = 64.f;  // 16 * prescaler
+static constexpr float ssgMaxTonePeriod = 4095.f;
+static constexpr float ssgMaxEnvPeriod = 65535.f;
+
+static constexpr uint16_t INVALID_REGISTER = 0x100;
+static constexpr size_t SSG_REGISTER_COUNT = 14;
+
+static constexpr uint8_t chAFineRegister = 0x00;
+static constexpr uint8_t chARoughRegister = 0x01;
+static constexpr uint8_t chBFineRegister = 0x02;
+static constexpr uint8_t chBRoughRegister = 0x03;
+static constexpr uint8_t chCFineRegister = 0x04;
+static constexpr uint8_t chCRoughRegister = 0x05;
+static constexpr uint8_t noiseControlRegister = 0x06;
+static constexpr uint8_t mixerControlRegister = 0x07;
+static constexpr uint8_t levelAControlRegister = 0x08;
+static constexpr uint8_t levelBControlRegister = 0x09;
+static constexpr uint8_t levelCControlRegister = 0x0A;
+static constexpr uint8_t envFrequencyFineRegister = 0x0B;
+static constexpr uint8_t envFrequencyRoughRegister = 0x0C;
+static constexpr uint8_t envShapeControlRegister = 0x0D;
+
+
+struct RegisterWrite {
+  uint8_t address;
+  uint8_t value;
+};
+
+// 8-bit data to 7-bit encoding for MIDI that follows the MIDI spec:
+// Z2203 Requests
+// #  byte  desc
+// -- ----  ----
+// 0  0xF0  sysex
+// 1  0x7D  test manufacturer
+// 2  0x?F  Card sysex by slot
+// 3  0x00  Bulk YM2203 register-write commands
+// 4..N <variable> Encoded register address/value pairs
+//          First transmitted byte contains high bits of the seven original bytes.
+// N+1  0xF7  end sysex
+
+static void encodeRegisterWrites(const RegisterWrite* writes, size_t writeCount,
+                                 uint8_t cardSysex, std::vector<uint8_t>& bytes) {
+  const size_t rawCount = 2 * writeCount;
+
+  // Size includes SysEx header, MSB masks, payload and trailer
+  bytes.resize(5 + rawCount + (rawCount + 6) / 7);
+  size_t out = 0;
+
+  bytes[out++] = 0xF0;
+  bytes[out++] = 0x7D;
+  bytes[out++] = cardSysex;
+  bytes[out++] = 0x00; // bulk register write command
+
+  for (size_t i = 0; i < rawCount;) {
+    const size_t maskIndex = out++;
+    uint8_t msbs = 0;
+
+    for (unsigned bit = 0; bit < 7 && i < rawCount; ++bit, ++i) {
+      const RegisterWrite& write = writes[i / 2];
+      const uint8_t raw = (i % 2 == 0) ? write.address : write.value;
+      msbs |= ((raw >> 7) & 1u) << bit;
+      bytes[out++] = raw & 0x7F;
+    }
+
+    bytes[maskIndex] = msbs;
+  }
+
+  bytes[out++] = 0xF7;
+}
+
+
+struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
+
+  enum ParamId {
+    FREQ_KNOB_PARAM,
+    NOISE_FREQ_KNOB_PARAM,
+    ENV_PERIOD_KNOB_PARAM,
+    ENV_RELEASE_KNOB_PARAM,
+    CH1_SQUARE_BUTTON_PARAM,
+    CH1_NOISE_BUTTON_PARAM,
+    CH1_ENV_BUTTON_PARAM,
+    CH2_SQUARE_BUTTON_PARAM,
+    CH2_NOISE_BUTTON_PARAM,
+    CH2_ENV_BUTTON_PARAM,
+    CH3_SQUARE_BUTTON_PARAM,
+    CH3_NOISE_BUTTON_PARAM,
+    CH3_ENV_BUTTON_PARAM,
+    ENV_CONT_BUTTON_PARAM,
+    ENV_ATT_BUTTON_PARAM,
+    ENV_ALT_BUTTON_PARAM,
+    ENV_HOLD_BUTTON_PARAM,
+    PARAMS_LEN
+  };
+  enum InputId {
+    CH1_LEVEL_INPUT,
+    CH2_LEVEL_INPUT,
+    CH3_LEVEL_INPUT,
+    FREQ_INPUT,
+    ENV_PERIOD_INPUT,
+    NOISE_FREQ_INPUT,
+    ENV_RELEASE_INPUT,
+    ENV_TRIGGER_INPUT,
+    ENV_GATE_INPUT,
+    INPUTS_LEN
+  };
+  enum OutputId {
+    OUTPUTS_LEN
+  };
+  enum LightId {
+    CH1_SQUARE_BUTTON_LIGHT,
+    CH1_NOISE_BUTTON_LIGHT,
+    CH1_ENV_BUTTON_LIGHT,
+    CH2_SQUARE_BUTTON_LIGHT,
+    CH2_NOISE_BUTTON_LIGHT,
+    CH2_ENV_BUTTON_LIGHT,
+    CH3_SQUARE_BUTTON_LIGHT,
+    CH3_NOISE_BUTTON_LIGHT,
+    CH3_ENV_BUTTON_LIGHT,
+    ENV_CONT_BUTTON_LIGHT,
+    ENV_ATT_BUTTON_LIGHT,
+    ENV_ALT_BUTTON_LIGHT,
+    ENV_HOLD_BUTTON_LIGHT,
+    FREQ_CLIP_LIGHT,
+    ENUMS(COM_STATUS_LIGHT, 3),
+    LIGHTS_LEN
+  };
+
+  // shadow of the SSG registers
+  std::array<uint16_t, SSG_REGISTER_COUNT> ssgSentRegisters;
+  std::string output1NameString;
+  std::string output2NameString;
+
+  // latch envelope trigger requests at sample rate, then send at MIDI control rate
+  dsp::SchmittTrigger envelopeTrigger;
+  bool envelopeTriggerPending = false;  
+
+  Zoxnoxious2203SSG() {
+    setParticipant(this);
+    setLightEnum(COM_STATUS_LIGHT);
+
+    config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+
+    configParam(FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Frequency", " V", 0.f, 8.f);
+
+    configSwitch(CH1_SQUARE_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch1 Square", {"Off", "On"});
+    configSwitch(CH1_NOISE_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch1 Noise", {"Off", "On"});
+    configSwitch(CH1_ENV_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch1 Envelope", {"Off", "On"});
+    configSwitch(CH2_SQUARE_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch2 Square", {"Off", "On"});
+    configSwitch(CH2_NOISE_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch2 Noise", {"Off", "On"});
+    configSwitch(CH2_ENV_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch2 Envelope", {"Off", "On"});
+    configSwitch(CH3_SQUARE_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch3 Square", {"Off", "On"});
+    configSwitch(CH3_NOISE_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch3 Noise", {"Off", "On"});
+    configSwitch(CH3_ENV_BUTTON_PARAM, 0.f, 1.f, 0.f, "Ch3 Envelope", {"Off", "On"});
+
+    configSwitch(ENV_CONT_BUTTON_PARAM, 0.f, 1.f, 0.f, "Env Continue", {"Off", "On"});
+    configSwitch(ENV_ATT_BUTTON_PARAM, 0.f, 1.f, 0.f, "Env Attack", {"Off", "On"});
+    configSwitch(ENV_ALT_BUTTON_PARAM, 0.f, 1.f, 0.f, "Env Alternate", {"Off", "On"});
+    configSwitch(ENV_HOLD_BUTTON_PARAM, 0.f, 1.f, 0.f, "Env Hold", {"Off", "On"});
+
+    configParam(NOISE_FREQ_KNOB_PARAM, 0.f, 31.f, 31.f, "Noise Frequency");
+    paramQuantities[NOISE_FREQ_KNOB_PARAM]->snapEnabled = true;
+
+    configParam(ENV_PERIOD_KNOB_PARAM, 0.f, 1.f, 0.5f, "Env Sustain Period");
+    configParam(ENV_RELEASE_KNOB_PARAM, 0.f, 1.f, 0.5f, "Env Release Period");
+
+    configInput(FREQ_INPUT, "Frequency CV x3");
+    configInput(ENV_PERIOD_INPUT, "Env Sustain Period");
+    configInput(NOISE_FREQ_INPUT, "Noise Frequency");
+    configInput(ENV_RELEASE_INPUT, "Env Release Period");
+    configInput(ENV_TRIGGER_INPUT, "Env Trigger");
+    configInput(ENV_GATE_INPUT, "Env Gate");
+    configInput(CH1_LEVEL_INPUT, "Ch1 Level");
+    configInput(CH2_LEVEL_INPUT, "Ch2 Level");
+    configInput(CH3_LEVEL_INPUT, "Ch3 Level");
+
+    configLight(COM_STATUS_LIGHT, "Connection Status");
+
+    ssgSentRegisters.fill(INVALID_REGISTER);
+
+    output1NameString.reserve(16);
+    output1NameString = invalidCardOutputName;
+    output2NameString.reserve(16);
+    output2NameString = invalidCardOutputName;
+
+  }
+
+  /* Participant interface */
+  int64_t getModuleId() override {
+    return getId();
+  }
+
+  void pullSamples(const rack::engine::Module::ProcessArgs &args, dsp::Frame<maxAudioChannels> &sharedFrame, int offset) override {
+
+    if (envelopeTrigger.process(inputs[ENV_TRIGGER_INPUT].getVoltage(), 0.1f, 1.f)) {
+      envelopeTriggerPending = true;
+    }
+
+  }
+
+
+  bool pullMidi(const rack::engine::Module::ProcessArgs &args, uint32_t clockDivision, int midiChannel, midi::Message &midiMessage) override {
+    std::array<RegisterWrite, SSG_REGISTER_COUNT> ssgWrites;
+    size_t writeCount = 0;
+
+
+    // detect state changes
+    appendIfChanged(noiseControlRegister, buildNoiseGenRegister(), ssgWrites, writeCount);
+    appendIfChanged(mixerControlRegister, buildMixerRegister(), ssgWrites, writeCount);
+    appendIfChanged(levelAControlRegister,
+                    buildLevelRegister(CH1_LEVEL_INPUT, CH1_ENV_BUTTON_PARAM, CH1_ENV_BUTTON_LIGHT),
+                    ssgWrites, writeCount);
+    appendIfChanged(levelBControlRegister,
+                    buildLevelRegister(CH2_LEVEL_INPUT, CH2_ENV_BUTTON_PARAM, CH2_ENV_BUTTON_LIGHT),
+                    ssgWrites, writeCount);
+    appendIfChanged(levelCControlRegister,
+                    buildLevelRegister(CH3_LEVEL_INPUT, CH3_ENV_BUTTON_PARAM, CH3_ENV_BUTTON_LIGHT),
+                    ssgWrites, writeCount);
+
+    // do tone writes before envelope changes
+    appendPeriod(chAFineRegister, chARoughRegister, buildTonePeriod(0),
+                 ssgWrites, writeCount);
+    appendPeriod(chBFineRegister, chBRoughRegister, buildTonePeriod(1),
+                 ssgWrites, writeCount);
+    appendPeriod(chCFineRegister, chCRoughRegister, buildTonePeriod(2),
+                 ssgWrites, writeCount);
+
+    appendPeriod(envFrequencyFineRegister, envFrequencyRoughRegister,
+                 buildEnvPeriod(), ssgWrites, writeCount);
+
+    appendIfChanged(envShapeControlRegister,
+                    buildEnvelopeRegister(),
+                    ssgWrites, writeCount, envelopeTriggerPending);
+    
+
+
+    if (writeCount == 0) {
+      return false;
+    }
+
+    const uint8_t cardSysex = 0x0F + (midiChannel << 4);
+    encodeRegisterWrites(ssgWrites.data(), writeCount, cardSysex, midiMessage.bytes);
+
+    // commit state to shadow registers
+    for (size_t i = 0; i < writeCount; ++i) {
+      ssgSentRegisters[ssgWrites[i].address] = ssgWrites[i].value;
+    }
+
+    envelopeTriggerPending = false;
+
+    return true;
+  }
+
+
+  static constexpr uint8_t hardwareId = 0x08;
+  uint8_t getHardwareId() const override {
+    return hardwareId;
+  }
+
+
+  bool pullGraphInfo(ParticipantGraphInfo& info) override {
+    info.moduleId = getId();
+    info.hardwareId = hardwareId;
+    info.slotNum = lifecycle.slotNum;
+    info.output1Weight = 0.f;
+    info.output2Weight = 0.f;
+    info.source1.valid = false;
+    info.source2.valid = false;
+    return true;
+  }
+
+
+  void onAttach() override {
+    ssgSentRegisters.fill(INVALID_REGISTER);
+    if (lifecycle.nameService == nullptr) {
+      return;
+    }
+    auto *ptr1 = lifecycle.nameService->getNamePtr(lifecycle.slotNum * 2);
+    auto *ptr2 = lifecycle.nameService->getNamePtr(lifecycle.slotNum * 2 + 1);
+    output1NameString = ptr1 ? *ptr1 : invalidCardOutputName;
+    output2NameString = ptr2 ? *ptr2 : invalidCardOutputName;
+  }
+
+
+private:
+  bool readLightedSwitch(ParamId paramId, LightId lightId) {
+    const bool enabled = params[paramId].getValue() > 0.5f;
+    lights[lightId].setBrightness(enabled ? 1.f : 0.f);
+    return enabled;
+  }
+
+
+  uint16_t buildTonePeriod(uint8_t channel) {
+    // tone is 12 bits so it's handled a tad differently.
+    // Calculate the 12 bit frequency, using Rack's C4 == 0V as
+    // the standard
+    const float freqBias = params[FREQ_KNOB_PARAM].getValue() * 8.f;
+    const float freqOffset = inputs[FREQ_INPUT].getPolyVoltage(channel);
+    const float voltage = clamp(freqBias + freqOffset, 0.f, 8.f);
+    const float frequency = dsp::FREQ_C4 * std::exp2(voltage - 4.f);
+    const float period = ym2203MasterClock / (ssgToneDivider * frequency);
+
+    return static_cast<uint16_t>(std::round(clamp(period, 1.f, ssgMaxTonePeriod)));
+  }
+
+  uint16_t buildEnvPeriod() {
+    // env is 16 bits so it's handled a tad differently.
+    const float periodBias = params[ENV_PERIOD_KNOB_PARAM].getValue() * 16.f;
+    const float periodOffset = inputs[ENV_PERIOD_INPUT].getVoltage();
+    const float exponent = clamp(periodBias + periodOffset, 0.f, 16.f);
+    const float period = std::exp2(exponent);
+
+    return static_cast<uint16_t>(std::round(clamp(period, 1.f, ssgMaxEnvPeriod)));
+  }
+
+
+  uint8_t buildNoiseGenRegister() {
+    // low values is higher frequency on YM2203.  Invert so UI zero is low freq.
+    const float noiseFreqBias = params[NOISE_FREQ_KNOB_PARAM].getValue();
+    const float noiseFreqOffset = inputs[NOISE_FREQ_INPUT].getVoltage() * 3.1f;
+    return static_cast<uint8_t>(
+      std::round(31.f - clamp(noiseFreqBias + noiseFreqOffset, 0.f, 31.f)));
+  }
+
+  uint8_t buildMixerRegister() {
+    uint8_t value = 0xFF;
+
+    if (readLightedSwitch(CH1_SQUARE_BUTTON_PARAM, CH1_SQUARE_BUTTON_LIGHT)) {
+      value &= ~(1u << 0);
+    }
+    if (readLightedSwitch(CH2_SQUARE_BUTTON_PARAM, CH2_SQUARE_BUTTON_LIGHT)) {
+      value &= ~(1u << 1);
+    }
+    if (readLightedSwitch(CH3_SQUARE_BUTTON_PARAM, CH3_SQUARE_BUTTON_LIGHT)) {
+      value &= ~(1u << 2);
+    }
+    if (readLightedSwitch(CH1_NOISE_BUTTON_PARAM, CH1_NOISE_BUTTON_LIGHT)) {
+      value &= ~(1u << 3);
+    }
+    if (readLightedSwitch(CH2_NOISE_BUTTON_PARAM, CH2_NOISE_BUTTON_LIGHT)) {
+      value &= ~(1u << 4);
+    }
+    if (readLightedSwitch(CH3_NOISE_BUTTON_PARAM, CH3_NOISE_BUTTON_LIGHT)) {
+      value &= ~(1u << 5);
+    }
+
+    return value;
+  }
+
+
+  uint8_t buildEnvelopeRegister() {
+    uint8_t value = 0x00;
+
+    if (readLightedSwitch(ENV_HOLD_BUTTON_PARAM, ENV_HOLD_BUTTON_LIGHT)) {
+      value |= (1u << 0);
+    }
+    if (readLightedSwitch(ENV_ALT_BUTTON_PARAM, ENV_ALT_BUTTON_LIGHT)) {
+      value |= (1u << 1);
+    }
+    if (readLightedSwitch(ENV_ATT_BUTTON_PARAM, ENV_ATT_BUTTON_LIGHT)) {
+      value |= (1u << 2);
+    }
+    if (readLightedSwitch(ENV_CONT_BUTTON_PARAM, ENV_CONT_BUTTON_LIGHT)) {
+      value |= (1u << 3);
+    }
+    return value;
+  }
+
+  uint8_t buildLevelRegister(InputId inputId, ParamId envParamId, LightId envLightId) {
+    if (readLightedSwitch(envParamId, envLightId)) {
+      return 0x10;
+    }
+
+    if (!inputs[inputId].isConnected()) {
+      return 0x00;
+    }
+
+    // 4 bits / 16 values for level
+    const float voltage = clamp(inputs[inputId].getVoltage(), 0.f, 10.f);
+    return static_cast<uint8_t>(std::round(voltage * 1.5f));
+  }
+
+
+  void appendIfChanged(uint8_t address, uint8_t value,
+                       std::array<RegisterWrite, SSG_REGISTER_COUNT>& writes,
+                       size_t& writeCount, bool forceWrite = false) {
+    if (forceWrite || ssgSentRegisters[address] != value) {
+      writes[writeCount++] = {address, value};
+    }
+  }
+
+  void appendPeriod(uint8_t fineRegister, uint8_t coarseRegister, uint16_t period,
+                    std::array<RegisterWrite, SSG_REGISTER_COUNT>& writes, size_t& writeCount) {
+    appendIfChanged(fineRegister, period & 0xFF, writes, writeCount);
+    appendIfChanged(coarseRegister, (period >> 8) & 0xFF, writes, writeCount);
+  }
+
+};
+
+
+struct Zoxnoxious2203SSGWidget : ModuleWidget {
+
+  Zoxnoxious2203SSGWidget(Zoxnoxious2203SSG* module) {
+    setModule(module);
+    setPanel(createPanel(asset::plugin(pluginInstance, "res/Zoxnoxious2203SSG.svg")));
+
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(RACK_GRID_WIDTH, 0)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+
+    auto* knob = createParamCentered<TurnsCountingKnob>(
+      mm2px(Vec(14.0, 24.677)),
+      module,
+      Zoxnoxious2203SSG::FREQ_KNOB_PARAM);
+    knob->setTurns(8);
+    addParam(knob);
+
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(34.592, 38.716)), module, Zoxnoxious2203SSG::ENV_CONT_BUTTON_PARAM, Zoxnoxious2203SSG::ENV_CONT_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(44.412, 38.716)), module, Zoxnoxious2203SSG::ENV_ATT_BUTTON_PARAM, Zoxnoxious2203SSG::ENV_ATT_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(54.412, 38.733)), module, Zoxnoxious2203SSG::ENV_ALT_BUTTON_PARAM, Zoxnoxious2203SSG::ENV_ALT_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(64.232, 38.733)), module, Zoxnoxious2203SSG::ENV_HOLD_BUTTON_PARAM, Zoxnoxious2203SSG::ENV_HOLD_BUTTON_LIGHT));
+
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(79.64, 22.677)), module, Zoxnoxious2203SSG::CH1_SQUARE_BUTTON_PARAM, Zoxnoxious2203SSG::CH1_SQUARE_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(92.961, 22.677)), module, Zoxnoxious2203SSG::CH1_NOISE_BUTTON_PARAM, Zoxnoxious2203SSG::CH1_NOISE_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(79.64, 35.491)), module, Zoxnoxious2203SSG::CH1_ENV_BUTTON_PARAM, Zoxnoxious2203SSG::CH1_ENV_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(79.64, 61.227)), module, Zoxnoxious2203SSG::CH2_SQUARE_BUTTON_PARAM, Zoxnoxious2203SSG::CH2_SQUARE_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(92.961, 61.227)), module, Zoxnoxious2203SSG::CH2_NOISE_BUTTON_PARAM, Zoxnoxious2203SSG::CH2_NOISE_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(79.64, 73.869)), module, Zoxnoxious2203SSG::CH2_ENV_BUTTON_PARAM, Zoxnoxious2203SSG::CH2_ENV_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(79.64, 94.324)), module, Zoxnoxious2203SSG::CH3_SQUARE_BUTTON_PARAM, Zoxnoxious2203SSG::CH3_SQUARE_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(92.961, 94.324)), module, Zoxnoxious2203SSG::CH3_NOISE_BUTTON_PARAM, Zoxnoxious2203SSG::CH3_NOISE_BUTTON_LIGHT));
+    addParam(createLightParamCentered<ZPushButtonMediumStatefulLightLatch<SmallSimpleLight<ZoxAmberLight>>>(mm2px(Vec(79.64, 107.466)), module, Zoxnoxious2203SSG::CH3_ENV_BUTTON_PARAM, Zoxnoxious2203SSG::CH3_ENV_BUTTON_LIGHT));
+
+
+    addParam(createParamCentered<ZoxMediumKnob>(mm2px(Vec(14.0, 60.654)), module, Zoxnoxious2203SSG::NOISE_FREQ_KNOB_PARAM));
+    addParam(createParamCentered<ZoxMediumKnob>(mm2px(Vec(42.487, 60.654)), module, Zoxnoxious2203SSG::ENV_PERIOD_KNOB_PARAM));
+    addParam(createParamCentered<ZoxMediumKnob>(mm2px(Vec(42.487, 83.374)), module, Zoxnoxious2203SSG::ENV_RELEASE_KNOB_PARAM));
+
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(14.0, 38.677)), module, Zoxnoxious2203SSG::FREQ_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(92.961, 35.491)), module, Zoxnoxious2203SSG::CH1_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(56.6, 60.654)), module, Zoxnoxious2203SSG::ENV_PERIOD_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(14.0, 74.654)), module, Zoxnoxious2203SSG::NOISE_FREQ_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(92.961, 73.869)), module, Zoxnoxious2203SSG::CH2_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(56.6, 83.374)), module, Zoxnoxious2203SSG::ENV_RELEASE_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(42.916, 109.412)), module, Zoxnoxious2203SSG::ENV_TRIGGER_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(55.915, 109.412)), module, Zoxnoxious2203SSG::ENV_GATE_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(92.961, 107.466)), module, Zoxnoxious2203SSG::CH3_LEVEL_INPUT));
+
+    addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(22.145, 33.677)), module, Zoxnoxious2203SSG::FREQ_CLIP_LIGHT));
+    addChild(createLightCentered<SmallLight<RedGreenBlueLight>>(mm2px(Vec(3.468, 121.665)), module, Zoxnoxious2203SSG::COM_STATUS_LIGHT));
+
+    output2TextField = createWidget<CardTextDisplay>(mm2px(Vec(4.582, 109.05)));
+    output2TextField->setNumChars(11);
+    output2TextField->box.size = (mm2px(Vec(19.0, 3.236)));
+    output2TextField->setText(module ? &module->output2NameString : NULL);
+    addChild(output2TextField);
+
+    // mm2px(Vec(34.742, 13.223))
+//    addChild(createWidget<Widget>(mm2px(Vec(32.425, 16.389))));
+  }
+
+  CardTextDisplay *output2TextField;
+
+};
+
+} // namespace zox
+
+Model* modelZoxnoxious2203SSG = createModel<zox::Zoxnoxious2203SSG, zox::Zoxnoxious2203SSGWidget>("Zoxnoxious2203");
