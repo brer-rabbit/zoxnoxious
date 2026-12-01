@@ -262,7 +262,8 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     // envelope logic.
     const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
     const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
-    const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : buildEnvelopeRegister();
+    const uint8_t selectedShape = buildEnvelopeRegister();
+    const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : selectedShape;
     const uint16_t effectivePeriod = releasing ?
       buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT) :
       buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
@@ -394,15 +395,24 @@ private:
     if (readLightedSwitch(ENV_HOLD_BUTTON_PARAM, ENV_HOLD_BUTTON_LIGHT)) {
       value |= (1u << 0);
     }
+
     if (readLightedSwitch(ENV_ALT_BUTTON_PARAM, ENV_ALT_BUTTON_LIGHT)) {
       value |= (1u << 1);
     }
+
     if (readLightedSwitch(ENV_ATT_BUTTON_PARAM, ENV_ATT_BUTTON_LIGHT)) {
       value |= (1u << 2);
     }
+
     if (readLightedSwitch(ENV_CONT_BUTTON_PARAM, ENV_CONT_BUTTON_LIGHT)) {
       value |= (1u << 3);
     }
+    else {
+      // ALT & HOLD are don't cares if CONT is zero.  Extinguish light.
+      lights[ENV_ALT_BUTTON_LIGHT].setBrightness(0.f);
+      lights[ENV_HOLD_BUTTON_LIGHT].setBrightness(0.f);
+    }
+
     return value;
   }
 
