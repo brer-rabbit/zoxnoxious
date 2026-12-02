@@ -264,6 +264,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
     const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
     const uint8_t selectedShape = buildEnvelopeRegister(); // side effect: light buttons
+    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
     const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : selectedShape;
     const uint16_t effectivePeriod = releasing ?
       buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT) :
@@ -281,20 +282,18 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     envelopeGateChanged = false;
 
     // all registers calculated.  Send anything that changed or requires a write.
-    if (writeCount == 0) {
-      return false;
+    if (writeCount > 0) {
+      const uint8_t cardSysex = 0x0F + (midiChannel << 4);
+      encodeRegisterWrites(ssgWrites.data(), writeCount, cardSysex, midiMessage.bytes);
+
+      // commit state to shadow registers
+      for (size_t i = 0; i < writeCount; ++i) {
+        ssgSentRegisters[ssgWrites[i].address] = ssgWrites[i].value;
+      }
+
+      return true;
     }
-
-    const uint8_t cardSysex = 0x0F + (midiChannel << 4);
-    encodeRegisterWrites(ssgWrites.data(), writeCount, cardSysex, midiMessage.bytes);
-
-    // commit state to shadow registers
-    for (size_t i = 0; i < writeCount; ++i) {
-      ssgSentRegisters[ssgWrites[i].address] = ssgWrites[i].value;
-    }
-
-    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
-    return true;
+    return false;
   }
 
 
@@ -461,11 +460,11 @@ struct EnvelopeSegment {
 };
 
 static constexpr int numSegments = 4;
+static constexpr float margin = 3.f;
 
 struct SsgEnvelopeDisplay : LedDisplay {
   Zoxnoxious2203SSG* module = nullptr;
   std::array<struct EnvelopeSegment, numSegments> segments{};
-
 
   void buildEnvelopeSegments(uint8_t shape) {
     // extract the bits from the shape register
@@ -508,17 +507,20 @@ struct SsgEnvelopeDisplay : LedDisplay {
       return;
     }
 
+    const bool showRelease = module->inputs[Zoxnoxious2203SSG::ENV_GATE_INPUT].isConnected();
+    const float width = box.size.x - 2.f * margin;
+    const float height = box.size.y - 5.f * margin;
+    const float segmentWidth = width / (numSegments + (showRelease ? 1.5f : 0.f));
     buildEnvelopeSegments(static_cast<uint8_t>(shape));
-    drawEnvelope(args);
+    drawEnvelope(args, segmentWidth, height);
+
+    if (showRelease) {
+      drawRelease(args, segmentWidth, height);
+    }
+
   }
 
-  void drawEnvelope(const DrawArgs& args) {
-    const float margin = 3.f;
-
-    const float width  = box.size.x - 2.f * margin;
-    const float height = box.size.y - 2.f * margin;
-
-    const float segmentWidth = width / numSegments;
+  void drawEnvelope(const DrawArgs& args, float segmentWidth, float height) {
 
     nvgBeginPath(args.vg);
     nvgMoveTo(args.vg, margin, margin + height * (1.f - segments[0].start));
@@ -534,6 +536,20 @@ struct SsgEnvelopeDisplay : LedDisplay {
     nvgStroke(args.vg);
   }
 
+  void drawRelease(const DrawArgs& args, float segmentWidth, float height) {
+    const float segmentOffset = numSegments + 0.5f;
+
+    const float x = margin + segmentOffset * segmentWidth;
+
+    nvgBeginPath(args.vg);
+
+    nvgMoveTo(args.vg, x,                margin);
+    nvgLineTo(args.vg, x + segmentWidth, margin + height);
+
+    nvgStrokeColor(args.vg, nvgRGBf(0.83f, 0.92f, 0.99f));
+    nvgStrokeWidth(args.vg, 1.f);
+    nvgStroke(args.vg);
+  }
 };
 
 
