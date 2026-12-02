@@ -140,6 +140,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
   // shadow of the SSG registers
   std::array<uint16_t, SSG_REGISTER_COUNT> ssgSentRegisters;
+  std::atomic<uint16_t> envelopeDisplayShape{INVALID_REGISTER}; // read by UI
   std::string output1NameString;
   std::string output2NameString;
 
@@ -262,7 +263,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     // envelope logic.
     const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
     const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
-    const uint8_t selectedShape = buildEnvelopeRegister();
+    const uint8_t selectedShape = buildEnvelopeRegister(); // side effect: light buttons
     const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : selectedShape;
     const uint16_t effectivePeriod = releasing ?
       buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT) :
@@ -273,6 +274,11 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
     appendIfChanged(envShapeControlRegister, effectiveShape,
                     ssgWrites, writeCount, forceWrite);
+
+
+    // reset state before any returns
+    envelopeTriggerPending = false;
+    envelopeGateChanged = false;
 
     // all registers calculated.  Send anything that changed or requires a write.
     if (writeCount == 0) {
@@ -287,8 +293,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
       ssgSentRegisters[ssgWrites[i].address] = ssgWrites[i].value;
     }
 
-    envelopeTriggerPending = false;
-    envelopeGateChanged = false;
+    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
     return true;
   }
 
@@ -448,6 +453,92 @@ private:
 };
 
 
+
+
+struct EnvelopeSegment {
+  float start;
+  float end;
+};
+
+static constexpr int numSegments = 4;
+
+struct SsgEnvelopeDisplay : LedDisplay {
+  Zoxnoxious2203SSG* module = nullptr;
+  std::array<struct EnvelopeSegment, numSegments> segments{};
+
+
+  void buildEnvelopeSegments(uint8_t shape) {
+    // extract the bits from the shape register
+    const bool cont = shape & 0x08;
+    const bool att  = shape & 0x04;
+    const bool alt  = shape & 0x02;
+    const bool hold = shape & 0x01;
+
+    const float start = att ? 0.f : 1.f;
+    const float end   = att ? 1.f : 0.f;
+
+    segments[0] = {start, end};
+
+    for (int i = 1; i < numSegments; ++i) {
+      if (!cont) {
+        segments[i] = {0.f, 0.f};
+      }
+      else if (hold) {
+        const float level = alt ? start : end;
+        segments[i] = {level, level};
+      }
+      else if (alt && (i % 2)) {
+        segments[i] = {end, start};
+      }
+      else {
+        segments[i] = {start, end};
+      }
+    }
+  }
+
+  void drawLayer(const DrawArgs& args, int layer) override {
+    LedDisplay::drawLayer(args, layer);
+    if (layer != 1 || !module) {
+      return;
+    }
+
+    const uint16_t shape = module->envelopeDisplayShape.load(std::memory_order_relaxed);
+
+    if (shape == INVALID_REGISTER) {
+      return;
+    }
+
+    buildEnvelopeSegments(static_cast<uint8_t>(shape));
+    drawEnvelope(args);
+  }
+
+  void drawEnvelope(const DrawArgs& args) {
+    const float margin = 3.f;
+
+    const float width  = box.size.x - 2.f * margin;
+    const float height = box.size.y - 2.f * margin;
+
+    const float segmentWidth = width / numSegments;
+
+    nvgBeginPath(args.vg);
+    nvgMoveTo(args.vg, margin, margin + height * (1.f - segments[0].start));
+
+    for (int i = 0; i < numSegments; ++i) {
+      const float x = margin + i * segmentWidth;
+      nvgLineTo(args.vg, x,                margin + height * (1.f - segments[i].start));
+      nvgLineTo(args.vg, x + segmentWidth, margin + height * (1.f - segments[i].end));
+    }
+
+    nvgStrokeColor(args.vg, nvgRGBf(0.70f, 0.88f, 0.78f));
+    nvgStrokeWidth(args.vg, 1.f);
+    nvgStroke(args.vg);
+  }
+
+};
+
+
+
+
 struct Zoxnoxious2203SSGWidget : ModuleWidget {
 
   Zoxnoxious2203SSGWidget(Zoxnoxious2203SSG* module) {
@@ -505,8 +596,10 @@ struct Zoxnoxious2203SSGWidget : ModuleWidget {
     output2TextField->setText(module ? &module->output2NameString : NULL);
     addChild(output2TextField);
 
-    // mm2px(Vec(34.742, 13.223))
-//    addChild(createWidget<Widget>(mm2px(Vec(32.425, 16.389))));
+    auto* envelopeDisplay = createWidget<SsgEnvelopeDisplay>(mm2px(Vec(32.425, 16.389)));
+    envelopeDisplay->box.size = mm2px(Vec(34.742, 13.223));
+    envelopeDisplay->module = module;
+    addChild(envelopeDisplay);
   }
 
   CardTextDisplay *output2TextField;
