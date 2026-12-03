@@ -10,6 +10,7 @@
 namespace zox {
 
 static constexpr float ym2203MasterClock = 3579500.f;
+static constexpr float ssgEngDivider = 1024.f;
 static constexpr float ssgToneDivider = 64.f;  // 16 * prescaler
 static constexpr float ssgMaxTonePeriod = 4095.f;
 static constexpr float ssgMaxEnvPeriod = 65535.f;
@@ -138,9 +139,13 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     LIGHTS_LEN
   };
 
-  // shadow of the SSG registers
+  // shadow of the SSG registers.  atomics for UI.
   std::array<uint16_t, SSG_REGISTER_COUNT> ssgSentRegisters;
   std::atomic<uint16_t> envelopeDisplayShape{INVALID_REGISTER}; // read by UI
+  std::atomic<uint16_t> envelopeDisplayPeriod{0};
+  std::atomic<uint16_t> releaseDisplayPeriod{0};
+  std::atomic<bool> envelopeDisplayShowRelease{false};
+
   std::string output1NameString;
   std::string output2NameString;
 
@@ -264,11 +269,16 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
     const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
     const uint8_t selectedShape = buildEnvelopeRegister(); // side effect: light buttons
-    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
     const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : selectedShape;
-    const uint16_t effectivePeriod = releasing ?
-      buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT) :
-      buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
+
+    // user is allowed separate periods for primary envelope versus release
+    const uint16_t envelopePeriod = buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
+    const uint16_t releasePeriod = buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT);
+
+    envelopeDisplayPeriod.store(envelopePeriod, std::memory_order_relaxed);
+    releaseDisplayPeriod.store(releasePeriod, std::memory_order_relaxed);
+
+    const uint16_t effectivePeriod = releasing ? releasePeriod : envelopePeriod;
 
     appendPeriod(envFrequencyFineRegister, envFrequencyRoughRegister,
                  effectivePeriod, ssgWrites, writeCount);
@@ -276,6 +286,9 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     appendIfChanged(envShapeControlRegister, effectiveShape,
                     ssgWrites, writeCount, forceWrite);
 
+    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
+    envelopeDisplayShowRelease.store(inputs[ENV_GATE_INPUT].isConnected(),
+                                     std::memory_order_relaxed);
 
     // reset state before any returns
     envelopeTriggerPending = false;
@@ -351,7 +364,7 @@ private:
   uint16_t buildEnvPeriod(ParamId paramId, InputId inputId) {
     // env is 16 bits so it's handled a tad differently.
     const float periodBias = params[paramId].getValue() * 16.f;
-    const float periodOffset = inputs[inputId].getVoltage();
+    const float periodOffset = inputs[inputId].getVoltage() * 1.6f;
     const float exponent = clamp(periodBias + periodOffset, 0.f, 16.f);
     const float period = std::exp2(exponent);
 
@@ -487,6 +500,24 @@ static NVGcolor displayTextColor(DisplayColor color, float a = 1.f) {
   }
 }
 
+// helper for UI formatting of a readable period for envelope & release
+static void formatPeriod(char* buffer, size_t size,
+                         uint16_t period, const char* label) {
+  const float ms = 1000.f * period * ssgEngDivider / ym2203MasterClock;
+
+  if (ms < 0.9995f) {
+    std::snprintf(buffer, size, "%s: %.0f us", label, ms * 1000.f);
+  }
+  else if (ms < 9.95f) {
+    std::snprintf(buffer, size, "%s: %.1f ms", label, ms);
+  }
+  else if (ms < 999.5f) {
+    std::snprintf(buffer, size, "%s: %.0f ms", label, ms);
+  }
+  else {
+    std::snprintf(buffer, size, "%s: %.1f s", label, ms / 1000.f);
+  }
+}
 
 struct SsgEnvelopeDisplay : LedDisplay {
   Zoxnoxious2203SSG* module = nullptr;
@@ -534,7 +565,7 @@ struct SsgEnvelopeDisplay : LedDisplay {
       return;
     }
 
-    const bool showRelease = module->inputs[Zoxnoxious2203SSG::ENV_GATE_INPUT].isConnected();
+    const bool showRelease = module->envelopeDisplayShowRelease.load(std::memory_order_relaxed);
 
     const float left = margin;
     const float right = box.size.x - margin;
@@ -551,14 +582,22 @@ struct SsgEnvelopeDisplay : LedDisplay {
 
     buildEnvelopeSegments(static_cast<uint8_t>(shape));
     drawEnvelope(args, geometry);
+    char periodDisplayText[24];
+    formatPeriod(periodDisplayText, sizeof(periodDisplayText),
+                 module->envelopeDisplayPeriod.load(std::memory_order_relaxed),
+                 "E");
 
-    drawText(args, Vec(left, textY), "E: 85 ms", 8.f,
+    drawText(args, Vec(left, textY), periodDisplayText, 8.f,
              NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
              DisplayColor::Green);
 
     if (showRelease) {
       drawRelease(args, geometry);
-      drawText(args, Vec(right, textY), "R: 100 ms", 8.f,
+      formatPeriod(periodDisplayText, sizeof(periodDisplayText),
+                   module->releaseDisplayPeriod.load(std::memory_order_relaxed),
+                   "R");
+
+      drawText(args, Vec(right, textY), periodDisplayText, 8.f,
                NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE,
                DisplayColor::White);
     }
