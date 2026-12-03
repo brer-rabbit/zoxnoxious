@@ -454,13 +454,39 @@ private:
 
 
 
+static constexpr int numSegments = 4;
+static constexpr float margin = 3.f;
+
 struct EnvelopeSegment {
   float start;
   float end;
 };
 
-static constexpr int numSegments = 4;
-static constexpr float margin = 3.f;
+struct WaveformGeometry {
+  float segmentWidth;
+  float height;
+
+  float x(float segment) const {
+    return margin + segment * segmentWidth;
+  }
+
+  float y(float level) const {
+    return margin + height * (1.f - level);
+  }
+};
+
+enum class DisplayColor { Green, White };
+
+static NVGcolor displayTextColor(DisplayColor color, float a = 1.f) {
+  switch (color) {
+  case DisplayColor::White:
+    return nvgRGBAf(0.83f, 0.92f, 0.99f, a);
+  case DisplayColor::Green:
+  default:
+    return nvgRGBAf(0.70f, 0.88f, 0.78f, a);
+  }
+}
+
 
 struct SsgEnvelopeDisplay : LedDisplay {
   Zoxnoxious2203SSG* module = nullptr;
@@ -497,6 +523,7 @@ struct SsgEnvelopeDisplay : LedDisplay {
 
   void drawLayer(const DrawArgs& args, int layer) override {
     LedDisplay::drawLayer(args, layer);
+
     if (layer != 1 || !module) {
       return;
     }
@@ -508,27 +535,42 @@ struct SsgEnvelopeDisplay : LedDisplay {
     }
 
     const bool showRelease = module->inputs[Zoxnoxious2203SSG::ENV_GATE_INPUT].isConnected();
-    const float width = box.size.x - 2.f * margin;
-    const float height = box.size.y - 5.f * margin;
-    const float segmentWidth = width / (numSegments + (showRelease ? 1.5f : 0.f));
+
+    const float left = margin;
+    const float right = box.size.x - margin;
+    const float top = margin;
+    const float bottom = box.size.y - 4.f * margin;
+    const float textY = box.size.y - 2.f * margin;
+
+    const float segmentCount = numSegments + (showRelease ? 1.5f : 0.f);
+
+    const WaveformGeometry geometry {
+      (right - left) / segmentCount,
+      bottom - top
+    };
+
     buildEnvelopeSegments(static_cast<uint8_t>(shape));
-    drawEnvelope(args, segmentWidth, height);
+    drawEnvelope(args, geometry);
+
+    drawText(args, Vec(left, textY), "E: 85 ms", 8.f,
+             NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
+             DisplayColor::Green);
 
     if (showRelease) {
-      drawRelease(args, segmentWidth, height);
+      drawRelease(args, geometry);
+      drawText(args, Vec(right, textY), "R: 100 ms", 8.f,
+               NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE,
+               DisplayColor::White);
     }
-
   }
 
-  void drawEnvelope(const DrawArgs& args, float segmentWidth, float height) {
-
+  void drawEnvelope(const DrawArgs& args, const WaveformGeometry& g) {
     nvgBeginPath(args.vg);
-    nvgMoveTo(args.vg, margin, margin + height * (1.f - segments[0].start));
+    nvgMoveTo(args.vg, g.x(0.f), g.y(segments[0].start));
 
     for (int i = 0; i < numSegments; ++i) {
-      const float x = margin + i * segmentWidth;
-      nvgLineTo(args.vg, x,                margin + height * (1.f - segments[i].start));
-      nvgLineTo(args.vg, x + segmentWidth, margin + height * (1.f - segments[i].end));
+      nvgLineTo(args.vg, g.x(i),       g.y(segments[i].start));
+      nvgLineTo(args.vg, g.x(i + 1.f), g.y(segments[i].end));
     }
 
     nvgStrokeColor(args.vg, nvgRGBf(0.70f, 0.88f, 0.78f));
@@ -536,20 +578,29 @@ struct SsgEnvelopeDisplay : LedDisplay {
     nvgStroke(args.vg);
   }
 
-  void drawRelease(const DrawArgs& args, float segmentWidth, float height) {
-    const float segmentOffset = numSegments + 0.5f;
-
-    const float x = margin + segmentOffset * segmentWidth;
+  void drawRelease(const DrawArgs& args, const WaveformGeometry& g) {
+    const float start = numSegments + 0.5f;
 
     nvgBeginPath(args.vg);
 
-    nvgMoveTo(args.vg, x,                margin);
-    nvgLineTo(args.vg, x + segmentWidth, margin + height);
+    nvgMoveTo(args.vg, g.x(start),       g.y(1.f));
+    nvgLineTo(args.vg, g.x(start + 1.f), g.y(0.f));
 
     nvgStrokeColor(args.vg, nvgRGBf(0.83f, 0.92f, 0.99f));
     nvgStrokeWidth(args.vg, 1.f);
     nvgStroke(args.vg);
   }
+
+  void drawText(const DrawArgs& args, Vec p, const char* text, float size,
+                int align = NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
+                DisplayColor color = DisplayColor::Green) {
+    nvgFontSize(args.vg, size);
+    nvgFontFaceId(args.vg, APP->window->uiFont->handle);
+    nvgTextAlign(args.vg, align);
+    nvgFillColor(args.vg, displayTextColor(color));
+    nvgText(args.vg, p.x, p.y, text, NULL);
+  }
+
 };
 
 
