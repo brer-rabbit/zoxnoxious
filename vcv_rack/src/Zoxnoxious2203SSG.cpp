@@ -1,5 +1,10 @@
 #include <array>
-
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <string>
+#include <vector>
 #include "plugin.hpp"
 #include "constants.hpp"
 #include "modulehelpers.hpp"
@@ -9,13 +14,13 @@
 
 namespace zox {
 
-static constexpr float ym2203MasterClock = 3579500.f;
-static constexpr float ssgEngDivider = 1024.f;
+static constexpr float ym2203MasterClockHz = 3579500.f;
+static constexpr float ssgEnvDivider = 1024.f;
 static constexpr float ssgToneDivider = 64.f;  // 16 * prescaler
 static constexpr float ssgMaxTonePeriod = 4095.f;
 static constexpr float ssgMaxEnvPeriod = 65535.f;
 
-static constexpr uint16_t INVALID_REGISTER = 0x100;
+static constexpr uint16_t INVALID_REGISTER_VALUE = 0x100;
 static constexpr size_t SSG_REGISTER_COUNT = 14;
 
 static constexpr uint8_t chAFineRegister = 0x00;
@@ -33,7 +38,7 @@ static constexpr uint8_t envFrequencyFineRegister = 0x0B;
 static constexpr uint8_t envFrequencyRoughRegister = 0x0C;
 static constexpr uint8_t envShapeControlRegister = 0x0D;
 
-static constexpr uint8_t releaseEnvelopeValue = 0x00;
+static constexpr uint8_t releaseEnvelopeShape = 0x00;
 
 struct RegisterWrite {
   uint8_t address;
@@ -141,7 +146,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
   // shadow of the SSG registers.  atomics for UI.
   std::array<uint16_t, SSG_REGISTER_COUNT> ssgSentRegisters;
-  std::atomic<uint16_t> envelopeDisplayShape{INVALID_REGISTER}; // read by UI
+  std::atomic<uint16_t> envelopeDisplayShape{INVALID_REGISTER_VALUE}; // read by UI
   std::atomic<uint16_t> envelopeDisplayPeriod{0};
   std::atomic<uint16_t> releaseDisplayPeriod{0};
   std::atomic<bool> envelopeDisplayShowRelease{false};
@@ -199,7 +204,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
     configLight(COM_STATUS_LIGHT, "Connection Status");
 
-    ssgSentRegisters.fill(INVALID_REGISTER);
+    ssgSentRegisters.fill(INVALID_REGISTER_VALUE);
 
     output1NameString.reserve(16);
     output1NameString = invalidCardOutputName;
@@ -215,6 +220,8 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
   void pullSamples(const rack::engine::Module::ProcessArgs &args, dsp::Frame<maxAudioChannels> &sharedFrame, int offset) override {
 
+    // coalesce gate and trigger events between MIDI control cycles.
+    // Final gate state derermines whether to restart selected env or init release.
     // | Events between pullMidi() calls        | Final gate state | Action |
     // |---                                     |---               | ---|
     // | Gate rises                             | High             | Attack |
@@ -258,26 +265,28 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
                     ssgWrites, writeCount);
 
     // do tone writes before envelope changes
-    appendPeriod(chAFineRegister, chARoughRegister, buildTonePeriod(0),
+    bool freqClipped = false;
+    appendPeriod(chAFineRegister, chARoughRegister, buildTonePeriod(0, freqClipped),
                  ssgWrites, writeCount);
-    appendPeriod(chBFineRegister, chBRoughRegister, buildTonePeriod(1),
+    appendPeriod(chBFineRegister, chBRoughRegister, buildTonePeriod(1, freqClipped),
                  ssgWrites, writeCount);
-    appendPeriod(chCFineRegister, chCRoughRegister, buildTonePeriod(2),
+    appendPeriod(chCFineRegister, chCRoughRegister, buildTonePeriod(2, freqClipped),
                  ssgWrites, writeCount);
+
+    lights[FREQ_CLIP_LIGHT].setBrightness(freqClipped);
 
     // envelope logic.
     const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
     const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
-    const uint8_t selectedShape = buildEnvelopeRegister(); // side effect: light buttons
-    const uint8_t effectiveShape = releasing ? releaseEnvelopeValue : selectedShape;
+    const uint8_t selectedShape = buildEnvelopeShapeRegister(); // side effect: light buttons
+    const uint8_t effectiveShape = releasing ? releaseEnvelopeShape : selectedShape;
 
     // user is allowed separate periods for primary envelope versus release
     const uint16_t envelopePeriod = buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
     const uint16_t releasePeriod = buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT);
 
-    envelopeDisplayPeriod.store(envelopePeriod, std::memory_order_relaxed);
-    releaseDisplayPeriod.store(releasePeriod, std::memory_order_relaxed);
 
+    // writing shape register restart the hardware env.  Make use of this.
     const uint16_t effectivePeriod = releasing ? releasePeriod : envelopePeriod;
 
     appendPeriod(envFrequencyFineRegister, envFrequencyRoughRegister,
@@ -286,9 +295,11 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     appendIfChanged(envShapeControlRegister, effectiveShape,
                     ssgWrites, writeCount, forceWrite);
 
+    // UI related elements
+    envelopeDisplayPeriod.store(envelopePeriod, std::memory_order_relaxed);
+    releaseDisplayPeriod.store(releasePeriod, std::memory_order_relaxed);
     envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
-    envelopeDisplayShowRelease.store(inputs[ENV_GATE_INPUT].isConnected(),
-                                     std::memory_order_relaxed);
+    envelopeDisplayShowRelease.store(inputs[ENV_GATE_INPUT].isConnected(), std::memory_order_relaxed);
 
     // reset state before any returns
     envelopeTriggerPending = false;
@@ -296,7 +307,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
     // all registers calculated.  Send anything that changed or requires a write.
     if (writeCount > 0) {
-      const uint8_t cardSysex = 0x0F + (midiChannel << 4);
+      const uint8_t cardSysex = 0x0F + (midiChannel << 4); // assumed 0-7 midiChannel
       encodeRegisterWrites(ssgWrites.data(), writeCount, cardSysex, midiMessage.bytes);
 
       // commit state to shadow registers
@@ -329,7 +340,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
 
   void onAttach() override {
-    ssgSentRegisters.fill(INVALID_REGISTER);
+    ssgSentRegisters.fill(INVALID_REGISTER_VALUE);
     if (lifecycle.nameService == nullptr) {
       return;
     }
@@ -348,21 +359,26 @@ private:
   }
 
 
-  uint16_t buildTonePeriod(uint8_t channel) {
+  uint16_t buildTonePeriod(uint8_t channel, bool& clipped) {
     // tone is 12 bits so it's handled a tad differently.
     // Calculate the 12 bit frequency, using Rack's C4 == 0V as
-    // the standard
+    // the standard.  Map combined knob & CV to C0-C8.
     const float freqBias = params[FREQ_KNOB_PARAM].getValue() * 8.f;
     const float freqOffset = inputs[FREQ_INPUT].getPolyVoltage(channel);
-    const float voltage = clamp(freqBias + freqOffset, 0.f, 8.f);
+    const float requestedVoltage = freqBias + freqOffset;
+
+    clipped |= requestedVoltage < 0.f || requestedVoltage > 8.f;
+
+    const float voltage = clamp(requestedVoltage, 0.f, 8.f);
     const float frequency = dsp::FREQ_C4 * std::exp2(voltage - 4.f);
-    const float period = ym2203MasterClock / (ssgToneDivider * frequency);
+    const float period = ym2203MasterClockHz / (ssgToneDivider * frequency);
 
     return static_cast<uint16_t>(std::round(clamp(period, 1.f, ssgMaxTonePeriod)));
   }
 
   uint16_t buildEnvPeriod(ParamId paramId, InputId inputId) {
-    // env is 16 bits so it's handled a tad differently.
+    // env is 16 bits so it's handled a tad differently
+    // exponential period control: 10 V spans the full 16-octave range
     const float periodBias = params[paramId].getValue() * 16.f;
     const float periodOffset = inputs[inputId].getVoltage() * 1.6f;
     const float exponent = clamp(periodBias + periodOffset, 0.f, 16.f);
@@ -381,6 +397,7 @@ private:
   }
 
   uint8_t buildMixerRegister() {
+    // Odd. Mixer enables are active low.
     uint8_t value = 0xFF;
 
     if (readLightedSwitch(CH1_SQUARE_BUTTON_PARAM, CH1_SQUARE_BUTTON_LIGHT)) {
@@ -406,7 +423,7 @@ private:
   }
 
 
-  uint8_t buildEnvelopeRegister() {
+  uint8_t buildEnvelopeShapeRegister() {
     uint8_t value = 0x00;
 
     if (readLightedSwitch(ENV_HOLD_BUTTON_PARAM, ENV_HOLD_BUTTON_LIGHT)) {
@@ -426,6 +443,7 @@ private:
     }
     else {
       // ALT & HOLD are don't cares if CONT is zero.  Extinguish light.
+      value &= ~0x03u;
       lights[ENV_ALT_BUTTON_LIGHT].setBrightness(0.f);
       lights[ENV_HOLD_BUTTON_LIGHT].setBrightness(0.f);
     }
@@ -490,7 +508,7 @@ struct WaveformGeometry {
 
 enum class DisplayColor { Green, White };
 
-static NVGcolor displayTextColor(DisplayColor color, float a = 1.f) {
+static NVGcolor displayColor(DisplayColor color, float a = 1.f) {
   switch (color) {
   case DisplayColor::White:
     return nvgRGBAf(0.83f, 0.92f, 0.99f, a);
@@ -503,7 +521,7 @@ static NVGcolor displayTextColor(DisplayColor color, float a = 1.f) {
 // helper for UI formatting of a readable period for envelope & release
 static void formatPeriod(char* buffer, size_t size,
                          uint16_t period, const char* label) {
-  const float ms = 1000.f * period * ssgEngDivider / ym2203MasterClock;
+  const float ms = 1000.f * period * ssgEnvDivider / ym2203MasterClockHz;
 
   if (ms < 0.9995f) {
     std::snprintf(buffer, size, "%s: %.0f us", label, ms * 1000.f);
@@ -561,7 +579,7 @@ struct SsgEnvelopeDisplay : LedDisplay {
 
     const uint16_t shape = module->envelopeDisplayShape.load(std::memory_order_relaxed);
 
-    if (shape == INVALID_REGISTER) {
+    if (shape == INVALID_REGISTER_VALUE) {
       return;
     }
 
@@ -612,7 +630,7 @@ struct SsgEnvelopeDisplay : LedDisplay {
       nvgLineTo(args.vg, g.x(i + 1.f), g.y(segments[i].end));
     }
 
-    nvgStrokeColor(args.vg, nvgRGBf(0.70f, 0.88f, 0.78f));
+    nvgStrokeColor(args.vg, displayColor(DisplayColor::Green));
     nvgStrokeWidth(args.vg, 1.f);
     nvgStroke(args.vg);
   }
@@ -625,7 +643,7 @@ struct SsgEnvelopeDisplay : LedDisplay {
     nvgMoveTo(args.vg, g.x(start),       g.y(1.f));
     nvgLineTo(args.vg, g.x(start + 1.f), g.y(0.f));
 
-    nvgStrokeColor(args.vg, nvgRGBf(0.83f, 0.92f, 0.99f));
+    nvgStrokeColor(args.vg, displayColor(DisplayColor::White));
     nvgStrokeWidth(args.vg, 1.f);
     nvgStroke(args.vg);
   }
@@ -636,7 +654,7 @@ struct SsgEnvelopeDisplay : LedDisplay {
     nvgFontSize(args.vg, size);
     nvgFontFaceId(args.vg, APP->window->uiFont->handle);
     nvgTextAlign(args.vg, align);
-    nvgFillColor(args.vg, displayTextColor(color));
+    nvgFillColor(args.vg, displayColor(color));
     nvgText(args.vg, p.x, p.y, text, NULL);
   }
 
