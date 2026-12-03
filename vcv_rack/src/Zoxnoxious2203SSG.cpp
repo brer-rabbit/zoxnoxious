@@ -154,11 +154,12 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   std::string output1NameString;
   std::string output2NameString;
 
-  // latch envelope trigger requests at sample rate, then send at MIDI control rate
-  // similar with the gate.  Track last event by sample rate.
+  // latch (produce) env trigger & gate requests at sample rate,
+  // then send (consume) at MIDI control rate.
   dsp::SchmittTrigger envelopeTrigger;
   dsp::SchmittTrigger envelopeGate;
   bool envelopeTriggerPending = false;
+  bool envelopeGateConnected = false;
   bool envelopeGateChanged = false;
   bool envelopeGateHigh = false;
 
@@ -222,27 +223,37 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
     // coalesce gate and trigger events between MIDI control cycles.
     // Final gate state derermines whether to restart selected env or init release.
-    // | Events between pullMidi() calls        | Final gate state | Action |
-    // |---                                     |---               | ---|
-    // | Gate rises                             | High             | Attack |
-    // | Gate falls                             | Low              | Release |
-    // | Gate rises, then falls                 | Low              | Release |
-    // | Gate falls, then rises                 | High             | Attack |
-    // | Trigger fires and gate falls           | Low              | Release |
-    // | Trigger fires and gate rises           | High             | Attack |
-    // | Trigger fires while gate remains high  | High             | Retrigger |
+    // | Events between pullMidi() calls        | Final gate state | Action
+    // |---                                     |---               | ---
+    // | Gate rises                             | High             | Attack
+    // | Gate falls                             | Low              | Release
+    // | Gate rises, then falls                 | Low              | Release
+    // | Gate falls, then rises                 | High             | Attack
+    // | Trigger fires and gate falls           | Low              | Release
+    // | Trigger fires and gate rises           | High             | Attack
+    // | Trigger fires while gate remains high  | High             | Retrigger
 
     if (envelopeTrigger.process(inputs[ENV_TRIGGER_INPUT].getVoltage(), 0.1f, 1.f)) {
       envelopeTriggerPending = true;
     }
 
     // Process gate and detect either edge.
+    // | Gate connected | Gate high | Envelope behavior
+    // | ---            |---        |---
+    // | No             | No        | Selected env shape; trigger input honored
+    // | Yes            | No        | Release envelope; trigger input ignored
+    // | Yes            | Yes       | Selected env shape; trigger input honored
+    const bool gateConnected = inputs[ENV_GATE_INPUT].isConnected();
     envelopeGate.process(inputs[ENV_GATE_INPUT].getVoltage(), 0.1f, 1.f);
     const bool gateHigh = envelopeGate.isHigh();
-    if (gateHigh != envelopeGateHigh) {
-      envelopeGateHigh = gateHigh;
+
+    if (gateHigh != envelopeGateHigh ||
+        gateConnected != envelopeGateConnected) {
       envelopeGateChanged = true;
     }
+
+    envelopeGateHigh = gateHigh;
+    envelopeGateConnected = gateConnected;
   }
 
 
@@ -276,7 +287,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     lights[FREQ_CLIP_LIGHT].setBrightness(freqClipped);
 
     // envelope logic.
-    const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
+    const bool releasing = envelopeGateConnected && !envelopeGateHigh;
     const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
     const uint8_t selectedShape = buildEnvelopeShapeRegister(); // side effect: light buttons
     const uint8_t effectiveShape = releasing ? releaseEnvelopeShape : selectedShape;
