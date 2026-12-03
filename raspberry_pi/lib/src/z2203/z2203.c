@@ -83,14 +83,25 @@ void *init_zcard(struct zhost *zhost, int slot) {
     zcard->ioa_value = 0xff;
     zcard->key_on_off = 0x10;
 
-    ym2203_write_register(zcard, 0x00, 0xff);
-    ym2203_write_register(zcard, 0x01, 0x00);
-    // purportedly this sets port B & A to output
-    ym2203_write_register(zcard, 0x07, 0xfe); // was: c0
+
+    // set prescaler
+    ym2203_write_register(zcard, 0x2D, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* Channel A fixed volume = maximum */
-    ym2203_write_register(zcard, 0x08, 0x0f);
+
+    // set port B & A to output, silence mixer
+    ym2203_write_register(zcard, 0x07, 0xFF);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+
+    /* Channel A fixed volume = minimum */
+    ym2203_write_register(zcard, 0x08, 0x08);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    ym2203_write_register(zcard, 0x09, 0x00);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    ym2203_write_register(zcard, 0x0A, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
     /* OP1: DT=0, MULTI=1 */
@@ -123,9 +134,6 @@ void *init_zcard(struct zhost *zhost, int slot) {
 
     /* Frequency */
     ym2203_write_register(zcard, 0xa4, 0x17);
-    gpioDelay(spi_ym2203_write_data_wait);
-
-    ym2203_write_register(zcard, 0xa0, 0x2f);
     gpioDelay(spi_ym2203_write_data_wait);
 
     return zcard;
