@@ -8,7 +8,7 @@ namespace zox {
 
 std::atomic<OutputInterface*> OutputInterface::instance { nullptr };
 
-static constexpr int midiPollRateHz = 100;
+static constexpr int midiPollRateHz = 400;
 static constexpr int graphPollRateHz = 30;
 
 enum cvChannel {
@@ -164,7 +164,6 @@ void OutputInterface::process(const ProcessArgs& args) {
   }
 
   // DEBUG REMOVE THIS
-#define DEBUG_DISCO_REPORT
 #ifdef DEBUG_DISCO_REPORT
   if (APP->engine->getFrame() == 40000) {
     midi::Message discoReport;
@@ -187,7 +186,7 @@ void OutputInterface::process(const ProcessArgs& args) {
     discoReport.bytes[15] = 0x00;
     discoReport.bytes[16] = 0x00;
     discoReport.bytes[17] = 0x00;
-    discoReport.bytes[18] = 0x03;
+    discoReport.bytes[18] = 0x08;
     discoReport.bytes[19] = 0x00;
     discoReport.bytes[20] = 0x00;
     discoReport.bytes[21] = 0x00;
