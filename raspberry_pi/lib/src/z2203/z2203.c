@@ -18,15 +18,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "zcard_plugin.h"
 
 #define SPI_MODE 0
-// Queuee size _must_ be a power of 2 for the bitwise operations
-#define YM2203_QUEUE_SIZE 256
+// Queue size _must_ be a power of 2 for the bitwise operations
+#define YM2203_QUEUE_SIZE 512
 #define YM2203_QUEUE_MASK (YM2203_QUEUE_SIZE - 1)
 static_assert((YM2203_QUEUE_SIZE & (YM2203_QUEUE_SIZE - 1)) == 0,
               "YM2203_QUEUE_SIZE must be a power of 2");
+
+#define Z2203_SYSEX_HEADER_LEN 4
+#define Z2203_SYSEX_OVERHEAD (Z2203_SYSEX_HEADER_LEN + 1)
+#define SYSEX7_GROUP_DATA_BYTES  7
+#define SYSEX7_GROUP_SIZE (SYSEX7_GROUP_DATA_BYTES + 1)
 
 static const int spi_channel_cs0 = 0;
 static const int spi_channel_cs1 = 1;
@@ -35,8 +41,8 @@ static const uint32_t spi_ym2203_write_data_wait = 25; // delay after data write
 
 // ym2203 register write modeled as address & value
 struct ym2203_write {
-  char address;
-  char value;
+  uint8_t address;
+  uint8_t value;
 };
 
 struct ym2203_queue {
@@ -58,11 +64,8 @@ struct ym2203_zcard {
 
 static void ym2203_queue_init(struct ym2203_queue *q);
 static bool ym2203_queue_pop(struct ym2203_queue *q, struct ym2203_write *write);
-static bool ym2203_queue_push(struct ym2203_queue *q, uint8_t address, uint8_t value);
-static int ym2203_write_register(struct ym2203_zcard *card, char address, char value);
-
-
-
+static int process_bulk_register_write(struct ym2203_zcard *card, const uint8_t *midi_message, size_t size);
+static int ym2203_write_register(struct ym2203_zcard *card, uint8_t address, uint8_t value);
 
 
 void *init_zcard(struct zhost *zhost, int slot) {
@@ -80,14 +83,25 @@ void *init_zcard(struct zhost *zhost, int slot) {
     zcard->ioa_value = 0xff;
     zcard->key_on_off = 0x10;
 
-    ym2203_write_register(zcard, 0x00, 0xff);
-    ym2203_write_register(zcard, 0x01, 0x00);
-    // purportedly this sets port B & A to output
-    ym2203_write_register(zcard, 0x07, 0xfe); // was: c0
+
+    // set prescaler
+    ym2203_write_register(zcard, 0x2D, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* Channel A fixed volume = maximum */
-    ym2203_write_register(zcard, 0x08, 0x0f);
+
+    // set port B & A to output, silence mixer
+    ym2203_write_register(zcard, 0x07, 0xFF);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+
+    /* Channel A fixed volume = minimum */
+    ym2203_write_register(zcard, 0x08, 0x08);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    ym2203_write_register(zcard, 0x09, 0x00);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    ym2203_write_register(zcard, 0x0A, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
     /* OP1: DT=0, MULTI=1 */
@@ -122,9 +136,6 @@ void *init_zcard(struct zhost *zhost, int slot) {
     ym2203_write_register(zcard, 0xa4, 0x17);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    ym2203_write_register(zcard, 0xa0, 0x2f);
-    gpioDelay(spi_ym2203_write_data_wait);
-
     return zcard;
 }
 
@@ -153,22 +164,47 @@ struct zcard_properties* get_zcard_properties() {
 
 int process_samples(void *zcard_plugin, const int16_t *samples) {
   struct ym2203_zcard *card = zcard_plugin;
+  struct ym2203_write entry;
 
-  if (++card->test_counter >= 4000) {
-    card->test_counter = 0;
-
-    card->key_on_off = card->key_on_off == 0x00 ? 0xf0 : 0x00;
-    ym2203_write_register(card, 0x28, card->key_on_off);
+  if (ym2203_queue_pop(&card->queue, &entry)) {
+    INFO("z2203: process samples pop address 0x%X data 0x%X", entry.address, entry.value);
+    ym2203_write_register(card, entry.address, entry.value);
+    // return the number of SPI transactions
+    return 4;
   }
 
-  // return the number of SPI transactions
-  return 4;
-}
-
-
-int process_midi(void *zcard_plugin, const uint8_t *midi_message, size_t size) {
   return 0;
 }
+
+
+// process_midi
+//
+// read message containing address, value combinations.  Enqueue in a
+// thread safe manner: this is the single producer, with process_samples()
+// being the single consumer.
+// The message data needs to decode 8-bit data from the 7-bit stream.
+// packing format discussed: each group begins with a 7-bit MSB mask
+// followed by up to seven low-7-bit data bytes. Bit 0 of the mask
+// corresponds to the first data byte, bit 1 to the second, and so
+// forth.
+
+int process_midi(void *zcard_plugin, const uint8_t *midi_message, size_t size) {
+  struct ym2203_zcard *card = zcard_plugin;
+
+  // Header bytes 0-2 have already been checked by the MIDI dispatcher.
+  // Byte 3 is the Z2203 command; the final byte terminates the SysEx.
+  if (!card || !midi_message || size < Z2203_SYSEX_HEADER_LEN) {
+    return -EINVAL;
+  }
+
+  switch (midi_message[3]) {
+  case 0x00:
+    return process_bulk_register_write(card, midi_message, size);
+  default:
+    return -EINVAL;
+  }
+}
+
 
 int process_midi_program_change(void *zcard_plugin, uint8_t program_number) {
   return 0;
@@ -202,6 +238,8 @@ static void ym2203_queue_init(struct ym2203_queue *q) {
 }
 
 
+#if 0
+// no longer needed-- bulk handler writes directly and publishes head
 static bool ym2203_queue_push(struct ym2203_queue *q, uint8_t address, uint8_t value) {
   unsigned int head = atomic_load_explicit(&q->head, memory_order_relaxed);
   unsigned int next = (head + 1) & YM2203_QUEUE_MASK;
@@ -217,6 +255,91 @@ static bool ym2203_queue_push(struct ym2203_queue *q, uint8_t address, uint8_t v
   atomic_store_explicit(&q->head, next, memory_order_release);
   return true;
 }
+#endif
+
+
+static int process_bulk_register_write(struct ym2203_zcard *card, const uint8_t *midi_message, size_t size) {
+  struct ym2203_queue *q;
+  size_t encoded_size, decoded_size, packing_group_count, write_count;
+  size_t encoded_pos, decoded_pos;
+  unsigned int head, tail;
+  uint8_t address = 0;
+
+
+  // size must be at least 8 bytes:
+  // sysex, manufacturer, card slot, command, MSB mask byte, *two* values, end sysex
+  if (size < Z2203_SYSEX_OVERHEAD + 3) {
+    return -EINVAL;
+  }
+
+  // Message content: groups of 8 bytes.  Each group contains one MSB
+  // mask followed by 1-7 low-7-bit bytes.  The decoded bytes
+  // alternate register address, register value.
+  encoded_size = size - Z2203_SYSEX_OVERHEAD; // accounts for header/command, final F7
+  packing_group_count = encoded_size / SYSEX7_GROUP_SIZE +
+    (encoded_size % SYSEX7_GROUP_SIZE != 0);
+  decoded_size = encoded_size - packing_group_count;
+
+  if (encoded_size % SYSEX7_GROUP_SIZE == 1 ||
+      decoded_size == 0 || decoded_size % 2 != 0) {
+    return -EINVAL;  // Incomplete group or unmatched address/value.
+  }
+
+  write_count = decoded_size / 2;
+  if (write_count > YM2203_QUEUE_MASK) {
+    return -EMSGSIZE; // this message could never fit, do not retry
+  }
+
+  q = &card->queue;
+  head = atomic_load_explicit(&q->head, memory_order_relaxed);
+  tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+
+  // Check for available space: one slot is reserved to distinguish full from empty
+  // It is less than queue size, so it may fit on retry
+  if (write_count > ((tail - head - 1) & YM2203_QUEUE_MASK)) {
+    return -ENOSPC;
+  }
+
+  // Write into the reserved, unpublished slots. Publish the head once,
+  // after the entire message has been successfully decoded
+  encoded_pos = 4;
+  decoded_pos = 0;
+  while (decoded_pos < decoded_size) {
+    uint8_t msb_mask = midi_message[encoded_pos++];
+    size_t group_data_size = decoded_size - decoded_pos;
+
+    if (group_data_size > SYSEX7_GROUP_DATA_BYTES) {
+      group_data_size = SYSEX7_GROUP_DATA_BYTES;
+    }
+    if ((msb_mask & 0x80) || (msb_mask >> group_data_size)) {
+      return -EINVAL;
+    }
+
+    for (size_t bit_index = 0; bit_index < group_data_size; ++bit_index) {
+      uint8_t low7_bits = midi_message[encoded_pos++];
+      uint8_t decoded_byte;
+
+      if (low7_bits & 0x80) {
+        return -EINVAL;
+      }
+      decoded_byte = low7_bits | (((msb_mask >> bit_index) & 1u) << 7);
+
+      if ((decoded_pos & 1u) == 0) {
+        address = decoded_byte;
+      } else {
+        INFO("z2203: enqueue address 0x%X data 0x%X", address, decoded_byte);
+        q->entries[head].address = address;
+        q->entries[head].value = decoded_byte;
+        head = (head + 1) & YM2203_QUEUE_MASK;
+      }
+      ++decoded_pos;
+    }
+  }
+
+  atomic_store_explicit(&q->head, head, memory_order_release);
+  return 0;
+}
+
 
 static bool ym2203_queue_pop(struct ym2203_queue *q, struct ym2203_write *write) {
   unsigned int tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
@@ -236,9 +359,9 @@ static bool ym2203_queue_pop(struct ym2203_queue *q, struct ym2203_write *write)
 
 
 // write the 8-bit value to the register at address
-static int ym2203_write_register(struct ym2203_zcard *card, char address, char value) {
-  int spi_channel_a0, spi_channel_data;
-  char a0_low = 0x00, a0_high = 0x80;
+static int ym2203_write_register(struct ym2203_zcard *card, uint8_t address, uint8_t value) {
+  unsigned int spi_channel_a0, spi_channel_data;
+  uint8_t a0_low = 0x00, a0_high = 0x80;
 
   a0_high = a0_high | ((value & 0x02) >> 1); // U7 QA LED mirrors IOA1
 
@@ -249,13 +372,13 @@ static int ym2203_write_register(struct ym2203_zcard *card, char address, char v
   // delay 3 microseoncds
   // SPI write A0 high via CS0
   // SPI write data via CVS1
-  spiWrite(spi_channel_a0, &a0_low, 1);
-  spiWrite(spi_channel_data, &address, 1);
+  spiWrite(spi_channel_a0, (char*) &a0_low, 1);
+  spiWrite(spi_channel_data, (char*) &address, 1);
    
   gpioDelay(spi_ym2203_write_address_wait);
 
-  spiWrite(spi_channel_a0, &a0_high, 1);
-  spiWrite(spi_channel_data, &value, 1);
+  spiWrite(spi_channel_a0, (char*) &a0_high, 1);
+  spiWrite(spi_channel_data, (char*) &value, 1);
 
   return 0;
 }
