@@ -1,0 +1,632 @@
+#include "plugin.hpp"
+#include "modulehelpers.hpp"
+#include "zcomponentlib.hpp"
+#include "TurnsCountingKnob.hpp"
+#include "Zoxnoxious2203.hpp"
+
+namespace zox {
+
+
+struct Zoxnoxious2203FMMulti : Module {
+  enum ParamId {
+    // parameter ordering is relevant!  calculations are based on order.
+
+    // 3 consecutive parameters per channel
+    CH1_FREQ_KNOB_PARAM,
+    CH1_ALGORITHM_KNOB_PARAM,
+    CH1_FEEDBACK_KNOB_PARAM,
+    CH2_FREQ_KNOB_PARAM,
+    CH2_ALGORITHM_KNOB_PARAM,
+    CH2_FEEDBACK_KNOB_PARAM,
+    CH3_FREQ_KNOB_PARAM,
+    CH3_ALGORITHM_KNOB_PARAM,
+    CH3_FEEDBACK_KNOB_PARAM,
+
+    // Operator parameters: ordered by channel, operator, parameter.
+    // Each channel has 4 operators, each with 10 consecutive parameters.
+    // Ordering must be identical for every operator
+    // getOperatorParamId() relies on this layout
+    CH1_OP1_RATIO_KNOB_PARAM,
+    CH1_OP1_DETUNE_KNOB_PARAM,
+    CH1_OP1_LEVEL_KNOB_PARAM,
+    CH1_OP1_ATTACK_RATE_KNOB_PARAM,
+    CH1_OP1_DECAY_RATE_KNOB_PARAM,
+    CH1_OP1_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH1_OP1_SUSTAIN_RATE_KNOB_PARAM,
+    CH1_OP1_RELEASE_RATE_KNOB_PARAM,
+    CH1_OP1_KEY_SCALE_KNOB_PARAM,
+    CH1_OP1_ENV_MODE_KNOB_PARAM,
+    CH1_OP2_RATIO_KNOB_PARAM,
+    CH1_OP2_DETUNE_KNOB_PARAM,
+    CH1_OP2_LEVEL_KNOB_PARAM,
+    CH1_OP2_ATTACK_RATE_KNOB_PARAM,
+    CH1_OP2_DECAY_RATE_KNOB_PARAM,
+    CH1_OP2_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH1_OP2_SUSTAIN_RATE_KNOB_PARAM,
+    CH1_OP2_RELEASE_RATE_KNOB_PARAM,
+    CH1_OP2_KEY_SCALE_KNOB_PARAM,
+    CH1_OP2_ENV_MODE_KNOB_PARAM,
+    CH1_OP3_RATIO_KNOB_PARAM,
+    CH1_OP3_DETUNE_KNOB_PARAM,
+    CH1_OP3_LEVEL_KNOB_PARAM,
+    CH1_OP3_ATTACK_RATE_KNOB_PARAM,
+    CH1_OP3_DECAY_RATE_KNOB_PARAM,
+    CH1_OP3_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH1_OP3_SUSTAIN_RATE_KNOB_PARAM,
+    CH1_OP3_RELEASE_RATE_KNOB_PARAM,
+    CH1_OP3_KEY_SCALE_KNOB_PARAM,
+    CH1_OP3_ENV_MODE_KNOB_PARAM,
+    CH1_OP4_RATIO_KNOB_PARAM,
+    CH1_OP4_DETUNE_KNOB_PARAM,
+    CH1_OP4_LEVEL_KNOB_PARAM,
+    CH1_OP4_ATTACK_RATE_KNOB_PARAM,
+    CH1_OP4_DECAY_RATE_KNOB_PARAM,
+    CH1_OP4_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH1_OP4_SUSTAIN_RATE_KNOB_PARAM,
+    CH1_OP4_RELEASE_RATE_KNOB_PARAM,
+    CH1_OP4_KEY_SCALE_KNOB_PARAM,
+    CH1_OP4_ENV_MODE_KNOB_PARAM,
+    CH2_OP1_RATIO_KNOB_PARAM,
+    CH2_OP1_DETUNE_KNOB_PARAM,
+    CH2_OP1_LEVEL_KNOB_PARAM,
+    CH2_OP1_ATTACK_RATE_KNOB_PARAM,
+    CH2_OP1_DECAY_RATE_KNOB_PARAM,
+    CH2_OP1_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH2_OP1_SUSTAIN_RATE_KNOB_PARAM,
+    CH2_OP1_RELEASE_RATE_KNOB_PARAM,
+    CH2_OP1_KEY_SCALE_KNOB_PARAM,
+    CH2_OP1_ENV_MODE_KNOB_PARAM,
+    CH2_OP2_RATIO_KNOB_PARAM,
+    CH2_OP2_DETUNE_KNOB_PARAM,
+    CH2_OP2_LEVEL_KNOB_PARAM,
+    CH2_OP2_ATTACK_RATE_KNOB_PARAM,
+    CH2_OP2_DECAY_RATE_KNOB_PARAM,
+    CH2_OP2_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH2_OP2_SUSTAIN_RATE_KNOB_PARAM,
+    CH2_OP2_RELEASE_RATE_KNOB_PARAM,
+    CH2_OP2_KEY_SCALE_KNOB_PARAM,
+    CH2_OP2_ENV_MODE_KNOB_PARAM,
+    CH2_OP3_RATIO_KNOB_PARAM,
+    CH2_OP3_DETUNE_KNOB_PARAM,
+    CH2_OP3_LEVEL_KNOB_PARAM,
+    CH2_OP3_ATTACK_RATE_KNOB_PARAM,
+    CH2_OP3_DECAY_RATE_KNOB_PARAM,
+    CH2_OP3_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH2_OP3_SUSTAIN_RATE_KNOB_PARAM,
+    CH2_OP3_RELEASE_RATE_KNOB_PARAM,
+    CH2_OP3_KEY_SCALE_KNOB_PARAM,
+    CH2_OP3_ENV_MODE_KNOB_PARAM,
+    CH2_OP4_RATIO_KNOB_PARAM,
+    CH2_OP4_DETUNE_KNOB_PARAM,
+    CH2_OP4_LEVEL_KNOB_PARAM,
+    CH2_OP4_ATTACK_RATE_KNOB_PARAM,
+    CH2_OP4_DECAY_RATE_KNOB_PARAM,
+    CH2_OP4_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH2_OP4_SUSTAIN_RATE_KNOB_PARAM,
+    CH2_OP4_RELEASE_RATE_KNOB_PARAM,
+    CH2_OP4_KEY_SCALE_KNOB_PARAM,
+    CH2_OP4_ENV_MODE_KNOB_PARAM,
+    CH3_OP1_RATIO_KNOB_PARAM,
+    CH3_OP1_DETUNE_KNOB_PARAM,
+    CH3_OP1_LEVEL_KNOB_PARAM,
+    CH3_OP1_ATTACK_RATE_KNOB_PARAM,
+    CH3_OP1_DECAY_RATE_KNOB_PARAM,
+    CH3_OP1_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH3_OP1_SUSTAIN_RATE_KNOB_PARAM,
+    CH3_OP1_RELEASE_RATE_KNOB_PARAM,
+    CH3_OP1_KEY_SCALE_KNOB_PARAM,
+    CH3_OP1_ENV_MODE_KNOB_PARAM,
+    CH3_OP2_RATIO_KNOB_PARAM,
+    CH3_OP2_DETUNE_KNOB_PARAM,
+    CH3_OP2_LEVEL_KNOB_PARAM,
+    CH3_OP2_ATTACK_RATE_KNOB_PARAM,
+    CH3_OP2_DECAY_RATE_KNOB_PARAM,
+    CH3_OP2_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH3_OP2_SUSTAIN_RATE_KNOB_PARAM,
+    CH3_OP2_RELEASE_RATE_KNOB_PARAM,
+    CH3_OP2_KEY_SCALE_KNOB_PARAM,
+    CH3_OP2_ENV_MODE_KNOB_PARAM,
+    CH3_OP3_RATIO_KNOB_PARAM,
+    CH3_OP3_DETUNE_KNOB_PARAM,
+    CH3_OP3_LEVEL_KNOB_PARAM,
+    CH3_OP3_ATTACK_RATE_KNOB_PARAM,
+    CH3_OP3_DECAY_RATE_KNOB_PARAM,
+    CH3_OP3_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH3_OP3_SUSTAIN_RATE_KNOB_PARAM,
+    CH3_OP3_RELEASE_RATE_KNOB_PARAM,
+    CH3_OP3_KEY_SCALE_KNOB_PARAM,
+    CH3_OP3_ENV_MODE_KNOB_PARAM,
+    CH3_OP4_RATIO_KNOB_PARAM,
+    CH3_OP4_DETUNE_KNOB_PARAM,
+    CH3_OP4_LEVEL_KNOB_PARAM,
+    CH3_OP4_ATTACK_RATE_KNOB_PARAM,
+    CH3_OP4_DECAY_RATE_KNOB_PARAM,
+    CH3_OP4_SUSTAIN_LEVEL_KNOB_PARAM,
+    CH3_OP4_SUSTAIN_RATE_KNOB_PARAM,
+    CH3_OP4_RELEASE_RATE_KNOB_PARAM,
+    CH3_OP4_KEY_SCALE_KNOB_PARAM,
+    CH3_OP4_ENV_MODE_KNOB_PARAM,
+    PARAMS_LEN
+  };
+  enum InputId {
+    CH1_FREQ_INPUT,
+    CH1_GATE_POLY_INPUT,
+    CH1_FEEDBACK_INPUT,
+    CH1_DETUNE_POLY_INPUT,
+    CH1_MULT_POLY_INPUT,
+    CH1_OP1_LEVEL_INPUT,
+    CH1_OP2_LEVEL_INPUT,
+    CH1_OP3_LEVEL_INPUT,
+    CH1_OP4_LEVEL_INPUT,
+
+    CH2_FREQ_INPUT,
+    CH2_GATE_POLY_INPUT,
+    CH2_FEEDBACK_INPUT,
+    CH2_DETUNE_POLY_INPUT,
+    CH2_MULT_POLY_INPUT,
+    CH2_OP1_LEVEL_INPUT,
+    CH2_OP2_LEVEL_INPUT,
+    CH2_OP3_LEVEL_INPUT,
+    CH2_OP4_LEVEL_INPUT,
+
+    CH3_FREQ_INPUT,
+    CH3_GATE_POLY_INPUT,
+    CH3_FEEDBACK_INPUT,
+    CH3_DETUNE_POLY_INPUT,
+    CH3_MULT_POLY_INPUT,
+    CH3_OP1_LEVEL_INPUT,
+    CH3_OP2_LEVEL_INPUT,
+    CH3_OP3_LEVEL_INPUT,
+    CH3_OP4_LEVEL_INPUT,
+    INPUTS_LEN
+  };
+  enum OutputId {
+    OUTPUTS_LEN
+  };
+  enum LightId {
+    CH1_FREQ_CLIP_LIGHT,
+    CH2_FREQ_CLIP_LIGHT,
+    CH3_FREQ_CLIP_LIGHT,
+    COM_STATUS_LIGHT,
+    LIGHTS_LEN
+  };
+
+
+  // helper for the bulk of parameters:
+  // these parameters are relative to an operator's first parameter
+  enum OperatorParamOffset {
+    OP_RATIO_OFFSET,
+    OP_DETUNE_OFFSET,
+    OP_LEVEL_OFFSET,
+    OP_ATTACK_RATE_OFFSET,
+    OP_DECAY_RATE_OFFSET,
+    OP_SUSTAIN_LEVEL_OFFSET,
+    OP_SUSTAIN_RATE_OFFSET,
+    OP_RELEASE_RATE_OFFSET,
+    OP_KEY_SCALE_OFFSET,
+    OP_ENV_MODE_OFFSET,
+    OP_PARAMS_LEN
+  };
+  static constexpr int NUM_CHANNELS = 3;
+  static constexpr int NUM_OPERATORS = 4;
+
+  dsp::ClockDivider registerPollClockDivider;
+  Z2203HardwareMessage hardwareMessages[2];
+
+  Zoxnoxious2203FMMulti() {
+    config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+
+    configParam(CH1_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
+    configParam(CH1_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Algorithm");
+    paramQuantities[CH1_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
+    configParam(CH1_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
+    paramQuantities[CH1_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
+
+    configParam(CH2_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
+    configParam(CH2_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Algorithm");
+    paramQuantities[CH2_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
+    configParam(CH2_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
+    paramQuantities[CH2_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
+
+    configParam(CH3_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
+    configParam(CH3_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Algorithm");
+    paramQuantities[CH3_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
+    configParam(CH3_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
+    paramQuantities[CH3_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
+
+    // Configure all FM operator parameters
+    for (int channel = 0; channel < NUM_CHANNELS; ++channel) {
+      for (int op = 0; op < NUM_OPERATORS; ++op) {
+        configOperatorParams(channel, op);
+      }
+    }
+
+    configInput(CH1_FREQ_INPUT, "CH1 Frequency");
+    configInput(CH1_GATE_POLY_INPUT, "CH1 Gate");
+    configInput(CH1_FEEDBACK_INPUT, "CH1 Feedback");
+    configInput(CH1_DETUNE_POLY_INPUT, "CH1 Detune poly-4");
+    configInput(CH1_MULT_POLY_INPUT, "CH1 Ratio poly-4");
+    configInput(CH1_OP1_LEVEL_INPUT, "CH1 OP1 Level");
+    configInput(CH1_OP2_LEVEL_INPUT, "CH1 OP2 Level");
+    configInput(CH1_OP3_LEVEL_INPUT, "CH1 OP3 Level");
+    configInput(CH1_OP4_LEVEL_INPUT, "CH1 OP4 Level");
+
+    configInput(CH2_FREQ_INPUT, "CH2 Frequency");
+    configInput(CH2_GATE_POLY_INPUT, "CH2 Gate");
+    configInput(CH2_FEEDBACK_INPUT, "CH2 Feedback");
+    configInput(CH2_DETUNE_POLY_INPUT, "CH2 Detune poly-4");
+    configInput(CH2_MULT_POLY_INPUT, "CH2 Ratio poly-4");
+    configInput(CH2_OP1_LEVEL_INPUT, "CH2 OP1 Level");
+    configInput(CH2_OP2_LEVEL_INPUT, "CH2 OP2 Level");
+    configInput(CH2_OP3_LEVEL_INPUT, "CH2 OP3 Level");
+    configInput(CH2_OP4_LEVEL_INPUT, "CH2 OP4 Level");
+
+    configInput(CH3_FREQ_INPUT, "CH3 Frequency");
+    configInput(CH3_GATE_POLY_INPUT, "CH3 Gate");
+    configInput(CH3_FEEDBACK_INPUT, "CH3 Feedback");
+    configInput(CH3_DETUNE_POLY_INPUT, "CH3 Detune poly-4");
+    configInput(CH3_MULT_POLY_INPUT, "CH3 Ratio poly-4");
+    configInput(CH3_OP1_LEVEL_INPUT, "CH3 OP1 Level");
+    configInput(CH3_OP2_LEVEL_INPUT, "CH3 OP2 Level");
+    configInput(CH3_OP3_LEVEL_INPUT, "CH3 OP3 Level");
+    configInput(CH3_OP4_LEVEL_INPUT, "CH3 OP4 Level");
+
+    registerPollClockDivider.setDivision(static_cast<int>(APP->engine->getSampleRate()) / midiPollRateHz);
+    leftExpander.producerMessage = &hardwareMessages[0];
+    leftExpander.consumerMessage = &hardwareMessages[1];
+  }
+
+  void process(const ProcessArgs& args) override {
+    bool isRegisterPollClockTick = registerPollClockDivider.process();
+
+    if (isRegisterPollClockTick) {
+      if (isHardwarePresent()) {
+        // Publish FM register state.
+        auto* toHardware = static_cast<Z2203FmMessage*>(leftExpander.module->rightExpander.producerMessage);
+
+        if (toHardware) {
+          //*toHardware = fmSnapshot;
+
+          leftExpander.module->rightExpander.requestMessageFlip();
+        }
+
+        // Read hardware status.
+        const auto* fromHardware =
+          static_cast<const Z2203HardwareMessage*>(
+            leftExpander.consumerMessage);
+
+        if (fromHardware && fromHardware->valid) {
+          // Process connectivity and output identifier.
+        }
+      }
+    }
+  }
+
+  void onSampleRateChange(const SampleRateChangeEvent& e) override {
+    registerPollClockDivider.setDivision(static_cast<int>(e.sampleRate) / midiPollRateHz);
+  }
+
+
+private:
+  // helper functions for configuring parameters
+  void configSteppedParam(int paramId,
+                          float minValue,
+                          float maxValue,
+                          float defaultValue,
+                          const std::string& name) {
+    configParam(paramId, minValue, maxValue, defaultValue, name);
+    paramQuantities[paramId]->snapEnabled = true;
+  }
+
+  void configOperatorParams(int channel, int op)  {
+    const std::string prefix = "CH" + std::to_string(channel + 1) +
+      " OP" + std::to_string(op + 1) + " ";
+
+    configSwitch(getOperatorParamId(channel, op, OP_RATIO_OFFSET),
+                 0.f, 15.f, 1.f, prefix + "Ratio",
+                 {
+                   "0.5x", "1x", "2x", "3x",
+                   "4x",   "5x", "6x", "7x",
+                   "8x",   "9x", "10x", "11x",
+                   "12x",  "13x", "14x", "15x"
+                 });
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_DETUNE_OFFSET),
+                       -3.f, 3.f, 0.f, prefix + "Detune");
+
+    // OP4 (op==3) is a carrier in every algorithm.
+    // Default to a single audible operator per channel.
+    configSteppedParam(getOperatorParamId(channel, op, OP_LEVEL_OFFSET),
+                       0.f, 127.f, op == 3 ? 127.f : 0.f, prefix + "Level");
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_ATTACK_RATE_OFFSET),
+                       0.f, 31.f, 31.f, prefix + "Attack Rate");
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_DECAY_RATE_OFFSET),
+                       0.f, 31.f, 0.f, prefix + "Decay Rate");
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_SUSTAIN_LEVEL_OFFSET),
+                       0.f, 15.f, 15.f, prefix + "Sustain Level");
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_SUSTAIN_RATE_OFFSET),
+                       0.f, 31.f, 0.f, prefix + "Sustain Rate");
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_RELEASE_RATE_OFFSET),
+                       0.f, 15.f, 8.f, prefix + "Release Rate");
+
+    configSteppedParam(getOperatorParamId(channel, op, OP_KEY_SCALE_OFFSET),
+                       0.f, 3.f, 0.f, prefix + "Key Scale");
+
+    configSwitch(getOperatorParamId(channel, op, OP_ENV_MODE_OFFSET),
+                 0.f, 8.f, 0.f, prefix + "Envelope Mode",
+                 {
+                   "Normal",
+                   "Repeat decay",
+                   "Decay, hold low",
+                   "Triangle, decay first",
+                   "Decay, hold high",
+                   "Repeat rise",
+                   "Rise, hold high",
+                   "Triangle, rise first",
+                   "Rise, hold low"
+                 });
+
+  }
+
+  static constexpr int getOperatorParamId(int channel, int op, OperatorParamOffset offset) {
+    return CH1_OP1_RATIO_KNOB_PARAM +
+      (channel * NUM_OPERATORS + op) * OP_PARAMS_LEN + offset;
+    
+  }
+
+
+  bool isHardwarePresent() const {
+    return leftExpander.module && leftExpander.module->model == modelZoxnoxious2203SSG;
+  }
+
+
+};
+
+
+
+
+
+struct Zoxnoxious2203FMMultiWidget : ModuleWidget {
+  Zoxnoxious2203FMMultiWidget(Zoxnoxious2203FMMulti* module) {
+    setModule(module);
+
+    // at high panel zoom the framebuffer craps out due to panel size.
+    // Change viewportMargin to account for this.
+    auto* panel = createPanel(asset::plugin(pluginInstance, "res/Zoxnoxious2203FMMulti.svg"));
+    panel->fb->viewportMargin = math::Vec(30.f, 30.f);
+    setPanel(panel);
+
+    // throw in a couple extra screws for good measure ;)
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(RACK_GRID_WIDTH, 0)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(31 * RACK_GRID_WIDTH, 0)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(31 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(62 * RACK_GRID_WIDTH, 0)));
+    addChild(createWidget<ScrewSlottedKnurled>(Vec(62 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+
+
+    addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(11.098, 29.602)), module, Zoxnoxious2203FMMulti::CH1_FREQ_KNOB_PARAM));
+    auto* knob1 = createParamCentered<TurnsCountingKnob>(
+      mm2px(Vec(11.098, 30.602)),
+      module,
+      Zoxnoxious2203FMMulti::CH1_FREQ_KNOB_PARAM);
+    knob1->setTurns(8);
+    addParam(knob1);
+
+    addParam(createParamCentered<ZoxLargeKnob>(mm2px(Vec(65.929, 30.5)), module, Zoxnoxious2203FMMulti::CH1_ALGORITHM_KNOB_PARAM));
+    addParam(createParamCentered<ZoxMediumKnob>(mm2px(Vec(89.697, 29.691)), module, Zoxnoxious2203FMMulti::CH1_FEEDBACK_KNOB_PARAM));
+
+    auto* knob2 = createParamCentered<TurnsCountingKnob>(
+      mm2px(Vec(168.577, 30.602)),
+      module,
+      Zoxnoxious2203FMMulti::CH2_FREQ_KNOB_PARAM);
+    knob2->setTurns(8);
+    addParam(knob2);
+
+    addParam(createParamCentered<ZoxLargeKnob>(mm2px(Vec(223.409, 30.5)), module, Zoxnoxious2203FMMulti::CH2_ALGORITHM_KNOB_PARAM));
+    addParam(createParamCentered<ZoxMediumKnob>(mm2px(Vec(247.177, 29.691)), module, Zoxnoxious2203FMMulti::CH2_FEEDBACK_KNOB_PARAM));
+    auto* knob3 = createParamCentered<TurnsCountingKnob>(
+      mm2px(Vec(326.057, 30.602)),
+      module,
+      Zoxnoxious2203FMMulti::CH3_FREQ_KNOB_PARAM);
+    knob3->setTurns(8);
+    addParam(knob3);
+
+    addParam(createParamCentered<ZoxLargeKnob>(mm2px(Vec(380.889, 30.5)), module, Zoxnoxious2203FMMulti::CH3_ALGORITHM_KNOB_PARAM));
+    addParam(createParamCentered<ZoxMediumKnob>(mm2px(Vec(404.657, 29.691)), module, Zoxnoxious2203FMMulti::CH3_FEEDBACK_KNOB_PARAM));
+
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(40.103, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(51.228, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(25.541, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(65.359, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(76.484, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(87.609, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(98.734, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(109.859, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(123.681, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(134.806, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(197.583, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(208.708, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(183.021, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(222.838, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(233.963, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(245.088, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(256.213, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(267.338, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(281.161, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(292.286, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(355.063, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(366.188, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(340.501, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(380.318, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(391.443, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(402.568, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(413.693, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(424.818, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(438.641, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(449.766, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(40.103, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(51.228, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(25.541, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(65.359, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(76.484, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(87.609, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(98.734, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(109.859, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(123.681, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(134.806, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(197.583, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(208.708, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(183.021, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(222.838, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(233.963, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(245.088, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(256.213, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(267.338, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(281.161, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(292.286, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(355.063, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(366.188, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(340.501, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(380.318, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(391.443, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(402.568, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(413.693, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(424.818, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(438.641, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(449.766, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(40.103, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(51.228, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(25.541, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(65.359, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(76.484, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(87.609, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(98.734, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(109.859, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(123.681, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(134.806, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(197.583, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(208.708, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(183.021, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(222.838, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(233.963, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(245.088, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(256.213, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(267.338, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(281.161, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(292.286, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(355.063, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(366.188, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(340.501, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(380.318, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(391.443, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(402.568, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(413.693, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(424.818, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(438.641, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(449.766, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(40.103, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(51.228, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(25.541, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(65.359, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(76.484, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(87.609, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(98.734, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(109.859, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(123.681, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(134.806, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(197.583, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(208.708, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(183.021, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(222.838, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(233.963, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(245.088, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(256.213, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(267.338, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(281.161, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(292.286, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_ENV_MODE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(355.063, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_RATIO_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(366.188, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_DETUNE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(340.501, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(380.318, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_ATTACK_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(391.443, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_DECAY_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(402.568, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_SUSTAIN_LEVEL_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(413.693, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_SUSTAIN_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(424.818, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_RELEASE_RATE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(438.641, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_KEY_SCALE_KNOB_PARAM));
+    addParam(createParamCentered<ZoxTrimpot>(mm2px(Vec(449.766, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_ENV_MODE_KNOB_PARAM));
+
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(25.775, 29.5)), module, Zoxnoxious2203FMMulti::CH1_FREQ_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(42.914, 29.5)), module, Zoxnoxious2203FMMulti::CH1_GATE_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(103.079, 29.5)), module, Zoxnoxious2203FMMulti::CH1_FEEDBACK_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(120.227, 29.4)), module, Zoxnoxious2203FMMulti::CH1_DETUNE_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(140.774, 29.4)), module, Zoxnoxious2203FMMulti::CH1_MULT_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(183.254, 29.5)), module, Zoxnoxious2203FMMulti::CH2_FREQ_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(200.394, 29.5)), module, Zoxnoxious2203FMMulti::CH2_GATE_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(260.559, 29.5)), module, Zoxnoxious2203FMMulti::CH2_FEEDBACK_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(277.707, 29.4)), module, Zoxnoxious2203FMMulti::CH2_DETUNE_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(298.254, 29.4)), module, Zoxnoxious2203FMMulti::CH2_MULT_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(340.734, 29.5)), module, Zoxnoxious2203FMMulti::CH3_FREQ_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(357.873, 29.5)), module, Zoxnoxious2203FMMulti::CH3_GATE_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(418.039, 29.5)), module, Zoxnoxious2203FMMulti::CH3_FEEDBACK_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(435.187, 29.4)), module, Zoxnoxious2203FMMulti::CH3_DETUNE_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(455.734, 29.4)), module, Zoxnoxious2203FMMulti::CH3_MULT_POLY_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(15.98, 57.723)), module, Zoxnoxious2203FMMulti::CH1_OP1_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(173.46, 57.723)), module, Zoxnoxious2203FMMulti::CH2_OP1_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(330.94, 57.723)), module, Zoxnoxious2203FMMulti::CH3_OP1_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(15.98, 72.723)), module, Zoxnoxious2203FMMulti::CH1_OP2_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(173.46, 72.723)), module, Zoxnoxious2203FMMulti::CH2_OP2_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(330.94, 72.723)), module, Zoxnoxious2203FMMulti::CH3_OP2_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(15.98, 87.723)), module, Zoxnoxious2203FMMulti::CH1_OP3_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(173.46, 87.723)), module, Zoxnoxious2203FMMulti::CH2_OP3_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(330.94, 87.723)), module, Zoxnoxious2203FMMulti::CH3_OP3_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(15.98, 102.723)), module, Zoxnoxious2203FMMulti::CH1_OP4_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(173.46, 102.723)), module, Zoxnoxious2203FMMulti::CH2_OP4_LEVEL_INPUT));
+    addInput(createInputCentered<BNCPort>(mm2px(Vec(330.94, 102.723)), module, Zoxnoxious2203FMMulti::CH3_OP4_LEVEL_INPUT));
+
+    addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(19.242, 38.602)), module, Zoxnoxious2203FMMulti::CH1_FREQ_CLIP_LIGHT));
+    addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(176.722, 38.602)), module, Zoxnoxious2203FMMulti::CH2_FREQ_CLIP_LIGHT));
+    addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(334.202, 38.602)), module, Zoxnoxious2203FMMulti::CH3_FREQ_CLIP_LIGHT));
+    addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(3.468, 121.665)), module, Zoxnoxious2203FMMulti::COM_STATUS_LIGHT));
+
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(142.101, 55.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(299.581, 55.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(457.061, 55.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(142.101, 70.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(299.581, 70.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(457.061, 70.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(142.101, 85.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(299.581, 85.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(457.061, 85.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(142.101, 100.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(299.581, 100.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(457.061, 100.723))));
+    // mm2px(Vec(11.0, 4.0))
+    addChild(createWidget<Widget>(mm2px(Vec(457.061, 100.723))));
+    // mm2px(Vec(18.0, 3.637))
+    addChild(createWidget<Widget>(mm2px(Vec(236.485, 112.682))));
+  }
+};
+
+} // namespace zox
+
+Model* modelZoxnoxious2203FMMulti = createModel<zox::Zoxnoxious2203FMMulti, zox::Zoxnoxious2203FMMultiWidget>("Zoxnoxious2203FMMulti");

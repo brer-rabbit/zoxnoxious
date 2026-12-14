@@ -57,6 +57,7 @@ void init(Plugin* p) {
         p->addModel(modelPoleDancerWorkbenchForPersonality);
         p->addModel(modelPoleDancerWorkbenchForPoleDancer);
         p->addModel(modelZoxnoxious2203SSG);
+        p->addModel(modelZoxnoxious2203FMMulti);
         p->addModel(modelZoxnoxious3372);
         p->addModel(modelZoxnoxious5524);
         p->addModel(modelZoxnoxious5524Visual);

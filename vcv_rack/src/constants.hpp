@@ -18,6 +18,10 @@ static constexpr int invalidPrimaryDepth = -1;
 
 static const std::string invalidCardOutputName = "----";
 
+// frequency of polling events, drive by the OutputInterface
+static constexpr int midiPollRateHz = 400;
+static constexpr int graphPollRateHz = 30;
+
 static constexpr uint8_t midiProgramChangeStatus = 0xC;
 
 // for pole mixing modules

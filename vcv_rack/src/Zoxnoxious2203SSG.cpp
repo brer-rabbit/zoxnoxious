@@ -11,6 +11,7 @@
 #include "zcomponentlib.hpp"
 #include "TurnsCountingKnob.hpp"
 #include "ParticipantAdapter.hpp"
+#include "Zoxnoxious2203.hpp"
 
 namespace zox {
 
@@ -162,6 +163,9 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   bool envelopeGateChanged = false;
   bool envelopeGateHigh = false;
 
+  // expander messaging
+  Z2203FmMessage fmMessages[2];
+
 
   Zoxnoxious2203SSG() {
     setParticipant(this);
@@ -211,6 +215,8 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     output2NameString.reserve(16);
     output2NameString = invalidCardOutputName;
 
+    rightExpander.producerMessage = &fmMessages[0];
+    rightExpander.consumerMessage = &fmMessages[1];
   }
 
   /* Participant interface */
@@ -480,6 +486,10 @@ private:
     appendIfChanged(coarseRegister, (period >> 8) & 0xFF, writes, writeCount);
   }
 
+  bool isFmExpanderPresent() const {
+    return rightExpander.module &&
+      rightExpander.module->model == modelZoxnoxious2203FMMulti;
+  }
 };
 
 

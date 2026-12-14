@@ -29,6 +29,7 @@ extern Model* modelPoleDancerPersonality;
 extern Model* modelPoleDancerWorkbenchForPoleDancer;
 extern Model* modelPoleDancerWorkbenchForPersonality;
 extern Model* modelZoxnoxious2203SSG;
+extern Model* modelZoxnoxious2203FMMulti;
 extern Model* modelZoxnoxious3340;
 extern Model* modelZoxnoxious3372;
 extern Model* modelZoxnoxious5524;

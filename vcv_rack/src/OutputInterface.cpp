@@ -8,9 +8,6 @@ namespace zox {
 
 std::atomic<OutputInterface*> OutputInterface::instance { nullptr };
 
-static constexpr int midiPollRateHz = 400;
-static constexpr int graphPollRateHz = 30;
-
 enum cvChannel {
     OUT2_CHANNEL = 0,
     OUT1_CHANNEL
