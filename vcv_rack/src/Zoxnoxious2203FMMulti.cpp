@@ -405,6 +405,7 @@ private:
 
   // Register builds
   void buildAlgorithmFeedbackRegister(int channel) {
+/*
     //  0xB0 range
     const uint8_t algorithm =
       static_cast<uint8_t>(params[getChannelParamId(channel, CH_ALGORITHM_OFFSET)].getValue());
@@ -414,6 +415,7 @@ private:
     const uint8_t address = 0xB0 + channel;
     const uint8_t value = ((feedback & 0x07) << 3) | (algorithm & 0x07);
     setFmRegister(address, value);
+*/
   }
 
 

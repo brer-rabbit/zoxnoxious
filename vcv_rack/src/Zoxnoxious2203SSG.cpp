@@ -15,6 +15,24 @@
 
 namespace zox {
 
+// Local SSG processing                          FM Expander
+// Existing register builders                    Z2203FmMessage
+//         |                                          |
+// appendSsgRegisterWrites()                     appendFmRegisterWrites()
+// SSG shadow comparison and sequencing          FM shadow comparison and sequencing
+//         |                                          |
+//         v                                          v
+//         --------------------------------------------
+//                              |
+//                              v
+//                  Combined ordered register-write list
+//                        registerWrites()
+//                              |
+//                              v
+//                        encodeRegisterWrites()
+//                         transport encoding
+
+
 static constexpr float ym2203MasterClockHz = 3579500.f;
 static constexpr float ssgEnvDivider = 1024.f;
 static constexpr float ssgToneDivider = 64.f;  // 16 * prescaler
@@ -23,6 +41,7 @@ static constexpr float ssgMaxEnvPeriod = 65535.f;
 
 static constexpr uint16_t INVALID_REGISTER_VALUE = 0x100;
 static constexpr size_t SSG_REGISTER_COUNT = 14;
+static constexpr size_t MAX_REGISTER_WRITES = 128;
 
 static constexpr uint8_t chAFineRegister = 0x00;
 static constexpr uint8_t chARoughRegister = 0x01;
@@ -45,6 +64,8 @@ struct RegisterWrite {
   uint8_t address;
   uint8_t value;
 };
+using RegisterWriteBuffer = std::array<RegisterWrite, MAX_REGISTER_WRITES>;
+
 
 // 8-bit data to 7-bit encoding for MIDI that follows the MIDI spec:
 // Z2203 Requests
@@ -256,76 +277,23 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
 
   bool pullMidi(const rack::engine::Module::ProcessArgs &args, uint32_t clockDivision, int midiChannel, midi::Message &midiMessage) override {
-    std::array<RegisterWrite, SSG_REGISTER_COUNT> ssgWrites;
+    RegisterWriteBuffer registerWrites;
     size_t writeCount = 0;
 
 
     if (isFmExpanderPresent()) {
-      processFmExpander();
+      appendFmRegisterWrites();
     }
 
-    // detect state changes
-    appendIfChanged(noiseControlRegister, buildNoiseGenRegister(), ssgWrites, writeCount);
-    appendIfChanged(mixerControlRegister, buildMixerRegister(), ssgWrites, writeCount);
-    appendIfChanged(levelAControlRegister,
-                    buildLevelRegister(CH1_LEVEL_INPUT, CH1_ENV_BUTTON_PARAM, CH1_ENV_BUTTON_LIGHT),
-                    ssgWrites, writeCount);
-    appendIfChanged(levelBControlRegister,
-                    buildLevelRegister(CH2_LEVEL_INPUT, CH2_ENV_BUTTON_PARAM, CH2_ENV_BUTTON_LIGHT),
-                    ssgWrites, writeCount);
-    appendIfChanged(levelCControlRegister,
-                    buildLevelRegister(CH3_LEVEL_INPUT, CH3_ENV_BUTTON_PARAM, CH3_ENV_BUTTON_LIGHT),
-                    ssgWrites, writeCount);
-
-    // do tone writes before envelope changes
-    bool freqClipped = false;
-    appendPeriod(chAFineRegister, chARoughRegister, buildTonePeriod(0, freqClipped),
-                 ssgWrites, writeCount);
-    appendPeriod(chBFineRegister, chBRoughRegister, buildTonePeriod(1, freqClipped),
-                 ssgWrites, writeCount);
-    appendPeriod(chCFineRegister, chCRoughRegister, buildTonePeriod(2, freqClipped),
-                 ssgWrites, writeCount);
-
-    lights[FREQ_CLIP_LIGHT].setBrightness(freqClipped);
-
-    // envelope logic.
-    const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
-    const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
-    const uint8_t selectedShape = buildEnvelopeShapeRegister(); // side effect: light buttons
-    const uint8_t effectiveShape = releasing ? releaseEnvelopeShape : selectedShape;
-
-    // user is allowed separate periods for primary envelope versus release
-    const uint16_t envelopePeriod = buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
-    const uint16_t releasePeriod = buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT);
-
-
-    // writing shape register restart the hardware env.  Make use of this.
-    const uint16_t effectivePeriod = releasing ? releasePeriod : envelopePeriod;
-
-    appendPeriod(envFrequencyFineRegister, envFrequencyRoughRegister,
-                 effectivePeriod, ssgWrites, writeCount);
-
-    appendIfChanged(envShapeControlRegister, effectiveShape,
-                    ssgWrites, writeCount, forceWrite);
-
-    // UI related elements
-    envelopeDisplayPeriod.store(envelopePeriod, std::memory_order_relaxed);
-    releaseDisplayPeriod.store(releasePeriod, std::memory_order_relaxed);
-    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
-    envelopeDisplayShowRelease.store(inputs[ENV_GATE_INPUT].isConnected(), std::memory_order_relaxed);
-
-    // reset state before any returns
-    envelopeTriggerPending = false;
-    envelopeGateChanged = false;
 
     // all registers calculated.  Send anything that changed or requires a write.
     if (writeCount > 0) {
       const uint8_t cardSysex = 0x0F + (midiChannel << 4); // assumed 0-7 midiChannel
-      encodeRegisterWrites(ssgWrites.data(), writeCount, cardSysex, midiMessage.bytes);
+      encodeRegisterWrites(registerWrites.data(), writeCount, cardSysex, midiMessage.bytes);
 
       // commit state to shadow registers
       for (size_t i = 0; i < writeCount; ++i) {
-        ssgSentRegisters[ssgWrites[i].address] = ssgWrites[i].value;
+        ssgSentRegisters[registerWrites[i].address] = registerWrites[i].value;
       }
 
       return true;
@@ -369,7 +337,6 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     // - Require a fresh, valid FM snapshot
     // - Synchronize the hardware with the new frontend
     if (e.side == 1 && isFmExpanderPresent()) {
-      
     }
   }
 
@@ -490,7 +457,7 @@ private:
 
 
   void appendIfChanged(uint8_t address, uint8_t value,
-                       std::array<RegisterWrite, SSG_REGISTER_COUNT>& writes,
+                       RegisterWriteBuffer& writes,
                        size_t& writeCount, bool forceWrite = false) {
     if (forceWrite || ssgSentRegisters[address] != value) {
       writes[writeCount++] = {address, value};
@@ -498,17 +465,78 @@ private:
   }
 
   void appendPeriod(uint8_t fineRegister, uint8_t coarseRegister, uint16_t period,
-                    std::array<RegisterWrite, SSG_REGISTER_COUNT>& writes, size_t& writeCount) {
+                    RegisterWriteBuffer& writes, size_t& writeCount) {
     appendIfChanged(fineRegister, period & 0xFF, writes, writeCount);
     appendIfChanged(coarseRegister, (period >> 8) & 0xFF, writes, writeCount);
   }
+
+  void appendSsgRegisterWrites(RegisterWriteBuffer &writes, size_t& writeCount) {
+    // detect state changes
+
+    appendIfChanged(noiseControlRegister, buildNoiseGenRegister(), writes, writeCount);
+    appendIfChanged(mixerControlRegister, buildMixerRegister(), writes, writeCount);
+    appendIfChanged(levelAControlRegister,
+                    buildLevelRegister(CH1_LEVEL_INPUT, CH1_ENV_BUTTON_PARAM, CH1_ENV_BUTTON_LIGHT),
+                    writes, writeCount);
+    appendIfChanged(levelBControlRegister,
+                    buildLevelRegister(CH2_LEVEL_INPUT, CH2_ENV_BUTTON_PARAM, CH2_ENV_BUTTON_LIGHT),
+                    writes, writeCount);
+    appendIfChanged(levelCControlRegister,
+                    buildLevelRegister(CH3_LEVEL_INPUT, CH3_ENV_BUTTON_PARAM, CH3_ENV_BUTTON_LIGHT),
+                    writes, writeCount);
+
+    // do tone writes before envelope changes
+    bool freqClipped = false;
+    appendPeriod(chAFineRegister, chARoughRegister, buildTonePeriod(0, freqClipped),
+                 writes, writeCount);
+    appendPeriod(chBFineRegister, chBRoughRegister, buildTonePeriod(1, freqClipped),
+                 writes, writeCount);
+    appendPeriod(chCFineRegister, chCRoughRegister, buildTonePeriod(2, freqClipped),
+                 writes, writeCount);
+
+    lights[FREQ_CLIP_LIGHT].setBrightness(freqClipped);
+
+    // envelope logic
+    const bool releasing = inputs[ENV_GATE_INPUT].isConnected() && !envelopeGateHigh;
+    const bool forceWrite = envelopeGateChanged || (envelopeTriggerPending && !releasing);
+    const uint8_t selectedShape = buildEnvelopeShapeRegister(); // side effect: light buttons
+    const uint8_t effectiveShape = releasing ? releaseEnvelopeShape : selectedShape;
+
+    // user is allowed separate periods for primary envelope versus release
+    const uint16_t envelopePeriod = buildEnvPeriod(ENV_PERIOD_KNOB_PARAM, ENV_PERIOD_INPUT);
+    const uint16_t releasePeriod = buildEnvPeriod(ENV_RELEASE_KNOB_PARAM, ENV_RELEASE_INPUT);
+
+
+    // writing shape register restart the hardware env.  Make use of this.
+    const uint16_t effectivePeriod = releasing ? releasePeriod : envelopePeriod;
+
+    appendPeriod(envFrequencyFineRegister, envFrequencyRoughRegister,
+                 effectivePeriod, writes, writeCount);
+
+    appendIfChanged(envShapeControlRegister, effectiveShape,
+                    writes, writeCount, forceWrite);
+
+    // UI related elements
+    envelopeDisplayPeriod.store(envelopePeriod, std::memory_order_relaxed);
+    releaseDisplayPeriod.store(releasePeriod, std::memory_order_relaxed);
+    envelopeDisplayShape.store(selectedShape, std::memory_order_relaxed);
+    envelopeDisplayShowRelease.store(inputs[ENV_GATE_INPUT].isConnected(), std::memory_order_relaxed);
+
+    // reset state before any returns
+    envelopeTriggerPending = false;
+    envelopeGateChanged = false;
+  }
+
+
+
+  // FM Handling
 
   bool isFmExpanderPresent() const {
     return rightExpander.module &&
       rightExpander.module->model == modelZoxnoxious2203FMMulti;
   }
 
-  void processFmExpander() {
+  void appendFmRegisterWrites() {
     const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
 
 
