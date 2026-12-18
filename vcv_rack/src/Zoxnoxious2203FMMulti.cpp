@@ -10,7 +10,6 @@ namespace zox {
 struct Zoxnoxious2203FMMulti : Module {
   enum ParamId {
     // parameter ordering is relevant!  calculations are based on order.
-
     // 3 consecutive parameters per channel
     CH1_FREQ_KNOB_PARAM,
     CH1_ALGORITHM_KNOB_PARAM,
@@ -210,8 +209,11 @@ struct Zoxnoxious2203FMMulti : Module {
   static constexpr int NUM_CHANNELS = 3;
   static constexpr int NUM_OPERATORS = 4;
 
-  dsp::ClockDivider registerPollClockDivider;
+  // snapshot the registers and send it over the expander interface
+  // at the clock divider rate.
+  Z2203FmMessage fmSnapshot;
   Z2203HardwareMessage hardwareMessages[2];
+  dsp::ClockDivider registerPollClockDivider;
 
   Zoxnoxious2203FMMulti() {
     config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -280,25 +282,30 @@ struct Zoxnoxious2203FMMulti : Module {
     bool isRegisterPollClockTick = registerPollClockDivider.process();
 
     if (isRegisterPollClockTick) {
+
       if (isHardwarePresent()) {
-        // Publish FM register state.
-        auto* toHardware = static_cast<Z2203FmMessage*>(leftExpander.module->rightExpander.producerMessage);
-
-        if (toHardware) {
-          //*toHardware = fmSnapshot;
-
-          leftExpander.module->rightExpander.requestMessageFlip();
+        // build all the registers
+        for (int ch = 0; ch < 3; ++ch) {
+          buildAlgorithmFeedbackRegister(ch);
         }
 
-        // Read hardware status.
-        const auto* fromHardware =
-          static_cast<const Z2203HardwareMessage*>(
-            leftExpander.consumerMessage);
+        fmSnapshot.valid = true;
+
+        // copy state and message flip
+        publishFmState();
+
+        // Read hardware status
+        const auto* fromHardware = static_cast<const Z2203HardwareMessage*>(leftExpander.consumerMessage);
 
         if (fromHardware && fromHardware->valid) {
           // Process connectivity and output identifier.
         }
+
       }
+      else { // hardware not present
+        fmSnapshot.valid = false;
+      }
+
     }
   }
 
@@ -379,15 +386,38 @@ private:
     
   }
 
-
   bool isHardwarePresent() const {
     return leftExpander.module && leftExpander.module->model == modelZoxnoxious2203SSG;
   }
 
+  void setFmRegister(uint8_t address, uint8_t value) {
+    fmSnapshot.registers[address] = value;
+    fmSnapshot.validRegisters.set(address);
+  }
+
+
+  void publishFmState() {
+    auto* toSsg = static_cast<Z2203FmMessage*>(leftExpander.module->rightExpander.producerMessage);
+    *toSsg = fmSnapshot;
+    leftExpander.module->rightExpander.requestMessageFlip();
+  }
+
+
+  // Register builds
+  void buildAlgorithmFeedbackRegister(int channel) {
+    //  0xB0 range
+    const uint8_t algorithm =
+      static_cast<uint8_t>(params[getChannelParamId(channel, CH_ALGORITHM_OFFSET)].getValue());
+
+    const uint8_t feedback =
+      static_cast<uint8_t>(params[getChannelParamId(channel, CH_FEEDBACK_OFFSET)].getValue());
+    const uint8_t address = 0xB0 + channel;
+    const uint8_t value = ((feedback & 0x07) << 3) | (algorithm & 0x07);
+    setFmRegister(address, value);
+  }
+
 
 };
-
-
 
 
 

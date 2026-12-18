@@ -166,6 +166,9 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   // expander messaging
   Z2203FmMessage fmMessages[2];
 
+  // registers sent to YM2203: test it's a valid register and frontend specified new value
+  std::array<uint8_t, 256> fmLastSentRegisters{};
+  std::bitset<256> fmLastSentValid{};
 
   Zoxnoxious2203SSG() {
     setParticipant(this);
@@ -256,6 +259,10 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     std::array<RegisterWrite, SSG_REGISTER_COUNT> ssgWrites;
     size_t writeCount = 0;
 
+
+    if (isFmExpanderPresent()) {
+      processFmExpander();
+    }
 
     // detect state changes
     appendIfChanged(noiseControlRegister, buildNoiseGenRegister(), ssgWrites, writeCount);
@@ -354,6 +361,16 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     auto *ptr2 = lifecycle.nameService->getNamePtr(lifecycle.slotNum * 2 + 1);
     output1NameString = ptr1 ? *ptr1 : invalidCardOutputName;
     output2NameString = ptr2 ? *ptr2 : invalidCardOutputName;
+  }
+
+  void onExpanderChange(const ExpanderChangeEvent& e) override {
+    // on connect:
+    // - Invalidate the FM register transmission cache
+    // - Require a fresh, valid FM snapshot
+    // - Synchronize the hardware with the new frontend
+    if (e.side == 1 && isFmExpanderPresent()) {
+      
+    }
   }
 
 
@@ -490,6 +507,35 @@ private:
     return rightExpander.module &&
       rightExpander.module->model == modelZoxnoxious2203FMMulti;
   }
+
+  void processFmExpander() {
+    const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
+
+
+    if (!fromFm->valid) {
+      return;
+    }
+
+    for (int address = 0; address < 256; ++address) {
+
+      if (!fromFm->validRegisters.test(address)) {
+        continue;
+      }
+
+      const uint8_t value = fromFm->registers[address];
+
+      if (!fmLastSentValid.test(address) || fmLastSentRegisters[address] != value) {
+        // Append register write to outgoing MIDI data.
+        // TODO
+
+        // IFF the register write succeed (queue not full) then do this:
+        fmLastSentRegisters[address] = value;
+        fmLastSentValid.set(address);
+      }
+    }
+
+  }
+
 };
 
 
