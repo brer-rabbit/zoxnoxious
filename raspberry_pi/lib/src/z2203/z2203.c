@@ -57,9 +57,7 @@ struct ym2203_zcard {
 
   struct ym2203_queue queue;
 
-  unsigned int test_counter;
-  uint8_t ioa_value; // I/O A register on YM2203
-  uint8_t key_on_off;
+  uint8_t led_state;
 };
 
 static void ym2203_queue_init(struct ym2203_queue *q);
@@ -76,13 +74,9 @@ void *init_zcard(struct zhost *zhost, int slot) {
 
     zcard->zhost = zhost;
     zcard->slot = slot;
+    zcard->led_state = 0;
 
     ym2203_queue_init(&zcard->queue);
-
-    zcard->test_counter = 0;
-    zcard->ioa_value = 0xff;
-    zcard->key_on_off = 0x10;
-
 
     /* Prescaler: FM /6, SSG /4 */
     ym2203_write_register(zcard, 0x2D, 0x00);
@@ -337,6 +331,7 @@ static int process_bulk_register_write(struct ym2203_zcard *card, const uint8_t 
   // Check for available space: one slot is reserved to distinguish full from empty
   // It is less than queue size, so it may fit on retry
   if (write_count > ((tail - head - 1) & YM2203_QUEUE_MASK)) {
+    INFO("z2203: process_bulk_register_write: queue full");
     return -ENOSPC;
   }
 
@@ -367,7 +362,7 @@ static int process_bulk_register_write(struct ym2203_zcard *card, const uint8_t 
       if ((decoded_pos & 1u) == 0) {
         address = decoded_byte;
       } else {
-        INFO("z2203: enqueue address 0x%X data 0x%X", address, decoded_byte);
+        //INFO("z2203: enqueue address 0x%X data 0x%X", address, decoded_byte);
         q->entries[head].address = address;
         q->entries[head].value = decoded_byte;
         head = (head + 1) & YM2203_QUEUE_MASK;
@@ -403,12 +398,13 @@ static int ym2203_write_register(struct ym2203_zcard *card, uint8_t address, uin
   unsigned int spi_channel_a0, spi_channel_data;
   uint8_t a0_low = 0x00, a0_high = 0x80;
 
-  a0_high = a0_high | ((value & 0x02) >> 1); // U7 QA LED mirrors IOA1
+  a0_high |= card->led_state;
+  card->led_state ^= 0x01;
 
   spi_channel_a0 = set_spi_interface(card->zhost, spi_channel_cs0, SPI_MODE, card->slot);
   spi_channel_data = set_spi_interface(card->zhost, spi_channel_cs1, SPI_MODE, card->slot);
   // SPI write A0 low via CS0
-  // SPI write address via CVS1
+  // SPI write address via CS1
   // delay 3 microseoncds
   // SPI write A0 high via CS0
   // SPI write data via CVS1
