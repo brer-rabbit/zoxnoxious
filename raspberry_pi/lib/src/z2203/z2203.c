@@ -84,56 +84,96 @@ void *init_zcard(struct zhost *zhost, int slot) {
     zcard->key_on_off = 0x10;
 
 
-    // set prescaler
+    /* Prescaler: FM /6, SSG /4 */
     ym2203_write_register(zcard, 0x2D, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
+    /* Normal CH3 mode, disable timers and reset timer flags */
+    ym2203_write_register(zcard, 0x27, 0x30);
+    gpioDelay(spi_ym2203_write_data_wait);
 
-    // set port B & A to output, silence mixer
+    /* SSG mixer: ports A and B output, disable all tone and noise */
     ym2203_write_register(zcard, 0x07, 0xFF);
     gpioDelay(spi_ym2203_write_data_wait);
 
-
-    /* Channel A fixed volume = minimum */
-    ym2203_write_register(zcard, 0x08, 0x08);
+    /* SSG Channel A: fixed volume = 0 */
+    ym2203_write_register(zcard, 0x08, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
+    /* SSG Channel B: fixed volume = 0 */
     ym2203_write_register(zcard, 0x09, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
+    /* SSG Channel C: fixed volume = 0 */
     ym2203_write_register(zcard, 0x0A, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* OP1: DT=0, MULTI=1 */
+    /* FM CH1: key off all operators */
+    ym2203_write_register(zcard, 0x28, 0x00);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* FM CH2: key off all operators */
+    ym2203_write_register(zcard, 0x28, 0x01);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* FM CH3: key off all operators */
+    ym2203_write_register(zcard, 0x28, 0x02);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* CH1 OP1: detune = 0, frequency multiplier = 1 */
     ym2203_write_register(zcard, 0x30, 0x01);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* OP1: TL=0, maximum amplitude */
-    ym2203_write_register(zcard, 0x40, 0x00);
+    /* CH1 OP1: total level = 16, approximately -12 dB */
+    ym2203_write_register(zcard, 0x40, 0x10);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* OP1: KS=0, AR=31 */
-    ym2203_write_register(zcard, 0x50, 0x1f);
+    /* CH1 OP1: key scale = 0, attack rate = 31 (fastest) */
+    ym2203_write_register(zcard, 0x50, 0x1F);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* OP1: DR=0 */
+    /* CH1 OP1: decay rate = 0, hold peak amplitude */
     ym2203_write_register(zcard, 0x60, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* OP1: SR=0 */
+    /* CH1 OP1: sustain rate = 0, sustain indefinitely */
     ym2203_write_register(zcard, 0x70, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* OP1: SL=0, RR=15 */
-    ym2203_write_register(zcard, 0x80, 0x0f);
+    /* CH1 OP1: sustain level = 0, release rate = 15 (fastest) */
+    ym2203_write_register(zcard, 0x80, 0x0F);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* Channel 1 algorithm 7 */
-    ym2203_write_register(zcard, 0xb0, 0x07);
+    /* CH1 OP1: disable SSG-EG envelope mode */
+    ym2203_write_register(zcard, 0x90, 0x00);
     gpioDelay(spi_ym2203_write_data_wait);
 
-    /* Frequency */
-    ym2203_write_register(zcard, 0xa4, 0x17);
+    /* CH1 OP2: maximum attenuation */
+    ym2203_write_register(zcard, 0x48, 0x7F);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* CH1 OP3: maximum attenuation */
+    ym2203_write_register(zcard, 0x44, 0x7F);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* CH1 OP4: maximum attenuation */
+    ym2203_write_register(zcard, 0x4C, 0x7F);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* CH1: feedback = 0, algorithm = 7 (four independent carriers) */
+    ym2203_write_register(zcard, 0xB0, 0x07);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* CH1: block = 4, F-number high bits = 0x04 */
+    ym2203_write_register(zcard, 0xA4, 0x24);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* CH1: F-number low byte = 0x88, approximately A4 (440 Hz) */
+    ym2203_write_register(zcard, 0xA0, 0x88);
+    gpioDelay(spi_ym2203_write_data_wait);
+
+    /* TEST/DEBUG: CH1 key on OP1 only */
+    ym2203_write_register(zcard, 0x28, 0x10);
     gpioDelay(spi_ym2203_write_data_wait);
 
     return zcard;

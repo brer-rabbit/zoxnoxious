@@ -192,6 +192,12 @@ struct Zoxnoxious2203FMMulti : Module {
 
 
   // helper for the bulk of parameters:
+  enum ChannelParamOffset {
+    CH_FREQ_OFFSET,
+    CH_ALGORITHM_OFFSET,
+    CH_FEEDBACK_OFFSET,
+    CH_PARAMS_LEN
+  };
   // these parameters are relative to an operator's first parameter
   enum OperatorParamOffset {
     OP_RATIO_OFFSET,
@@ -209,6 +215,11 @@ struct Zoxnoxious2203FMMulti : Module {
   static constexpr int NUM_CHANNELS = 3;
   static constexpr int NUM_OPERATORS = 4;
 
+  static_assert(CH2_FREQ_KNOB_PARAM - CH1_FREQ_KNOB_PARAM == CH_PARAMS_LEN,
+                "Channel parameter stride mismatch");
+  static_assert(CH1_OP2_RATIO_KNOB_PARAM - CH1_OP1_RATIO_KNOB_PARAM == OP_PARAMS_LEN,
+                "Operator parameter stride mismatch");
+
   // snapshot the registers and send it over the expander interface
   // at the clock divider rate.
   Z2203FmMessage fmSnapshot;
@@ -219,7 +230,7 @@ struct Zoxnoxious2203FMMulti : Module {
     config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 
     configParam(CH1_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
-    configParam(CH1_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Algorithm");
+    configParam(CH1_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 7.f, "Algorithm");
     paramQuantities[CH1_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
     configParam(CH1_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
     paramQuantities[CH1_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
@@ -285,7 +296,7 @@ struct Zoxnoxious2203FMMulti : Module {
 
       if (isHardwarePresent()) {
         // build all the registers
-        for (int ch = 0; ch < 3; ++ch) {
+        for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
           buildAlgorithmFeedbackRegister(ch);
         }
 
@@ -380,10 +391,13 @@ private:
 
   }
 
+  static constexpr int getChannelParamId(int channel, ChannelParamOffset offset) {
+    return CH1_FREQ_KNOB_PARAM + channel * CH_PARAMS_LEN + offset;
+  }
+
   static constexpr int getOperatorParamId(int channel, int op, OperatorParamOffset offset) {
     return CH1_OP1_RATIO_KNOB_PARAM +
       (channel * NUM_OPERATORS + op) * OP_PARAMS_LEN + offset;
-    
   }
 
   bool isHardwarePresent() const {
@@ -405,7 +419,6 @@ private:
 
   // Register builds
   void buildAlgorithmFeedbackRegister(int channel) {
-/*
     //  0xB0 range
     const uint8_t algorithm =
       static_cast<uint8_t>(params[getChannelParamId(channel, CH_ALGORITHM_OFFSET)].getValue());
@@ -415,7 +428,6 @@ private:
     const uint8_t address = 0xB0 + channel;
     const uint8_t value = ((feedback & 0x07) << 3) | (algorithm & 0x07);
     setFmRegister(address, value);
-*/
   }
 
 

@@ -31,6 +31,10 @@ namespace zox {
 //                              v
 //                        encodeRegisterWrites()
 //                         transport encoding
+//                              |
+//                              v
+//                        commitRegisterWrites()
+//                         update both shadows
 
 
 static constexpr float ym2203MasterClockHz = 3579500.f;
@@ -276,29 +280,28 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   }
 
 
-  bool pullMidi(const rack::engine::Module::ProcessArgs &args, uint32_t clockDivision, int midiChannel, midi::Message &midiMessage) override {
+  bool pullMidi(const rack::engine::Module::ProcessArgs &args, uint32_t clockDivision,
+                int midiChannel, midi::Message &midiMessage) override {
     RegisterWriteBuffer registerWrites;
     size_t writeCount = 0;
 
+    appendSsgRegisterWrites(registerWrites, writeCount);
 
     if (isFmExpanderPresent()) {
-      appendFmRegisterWrites();
+      appendFmRegisterWrites(registerWrites, writeCount);
     }
 
 
     // all registers calculated.  Send anything that changed or requires a write.
-    if (writeCount > 0) {
-      const uint8_t cardSysex = 0x0F + (midiChannel << 4); // assumed 0-7 midiChannel
-      encodeRegisterWrites(registerWrites.data(), writeCount, cardSysex, midiMessage.bytes);
-
-      // commit state to shadow registers
-      for (size_t i = 0; i < writeCount; ++i) {
-        ssgSentRegisters[registerWrites[i].address] = registerWrites[i].value;
-      }
-
-      return true;
+    if (writeCount == 0) {
+      return false;
     }
-    return false;
+
+    const uint8_t cardSysex = 0x0F + (midiChannel << 4); // assumed 0-7 midiChannel
+    encodeRegisterWrites(registerWrites.data(), writeCount, cardSysex, midiMessage.bytes);
+    commitRegisterWrites(registerWrites, writeCount);
+
+    return true;
   }
 
 
@@ -322,6 +325,8 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
   void onAttach() override {
     ssgSentRegisters.fill(INVALID_REGISTER_VALUE);
+    fmLastSentValid.reset();
+
     if (lifecycle.nameService == nullptr) {
       return;
     }
@@ -334,9 +339,14 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   void onExpanderChange(const ExpanderChangeEvent& e) override {
     // on connect:
     // - Invalidate the FM register transmission cache
-    // - Require a fresh, valid FM snapshot
+    // - Require a fresh, valid FM snapshot (happens next pullMidi() cycle
     // - Synchronize the hardware with the new frontend
-    if (e.side == 1 && isFmExpanderPresent()) {
+    if (e.side == 1) {
+      fmLastSentValid.reset();
+
+      for (auto& message : fmMessages) {
+        message.valid = false;
+      }
     }
   }
 
@@ -528,23 +538,24 @@ private:
   }
 
 
-
+  //
   // FM Handling
+  //
 
   bool isFmExpanderPresent() const {
     return rightExpander.module &&
       rightExpander.module->model == modelZoxnoxious2203FMMulti;
   }
 
-  void appendFmRegisterWrites() {
+  void appendFmRegisterWrites(RegisterWriteBuffer& registerWrites, size_t& writeCount) {
     const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
-
 
     if (!fromFm->valid) {
       return;
     }
 
-    for (int address = 0; address < 256; ++address) {
+    // TODO: as register support increase the addresses below will be expanded
+    for (int address = 0xB0; address <= 0xB2; ++address) {
 
       if (!fromFm->validRegisters.test(address)) {
         continue;
@@ -554,14 +565,30 @@ private:
 
       if (!fmLastSentValid.test(address) || fmLastSentRegisters[address] != value) {
         // Append register write to outgoing MIDI data.
-        // TODO
+        if (writeCount >= registerWrites.size()) {
+          return;
+        }
 
-        // IFF the register write succeed (queue not full) then do this:
-        fmLastSentRegisters[address] = value;
-        fmLastSentValid.set(address);
+        registerWrites[writeCount++] = {static_cast<uint8_t>(address), value};
       }
     }
+  }
 
+  // record that the register has been sent via MIDI to hardware.  Assume hardware accepts.
+  void commitRegisterWrites(const RegisterWriteBuffer& writes, size_t writeCount) {
+    for (size_t i = 0; i < writeCount; ++i) {
+      const RegisterWrite& write = writes[i];
+
+      if (write.address < SSG_REGISTER_COUNT) {
+        ssgSentRegisters[write.address] = write.value;
+      }
+      // TODO: this range will expand as FM functionality increases.
+      // Eventually this should just be an else statement with no if condition
+      else if (write.address >= 0xB0 && write.address <= 0xB2) {
+        fmLastSentRegisters[write.address] = write.value;
+        fmLastSentValid.set(write.address);
+      }
+    }
   }
 
 };
