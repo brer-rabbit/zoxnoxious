@@ -147,6 +147,7 @@ struct Zoxnoxious2203FMMulti : Module {
     CH3_OP4_ENV_MODE_KNOB_PARAM,
     PARAMS_LEN
   };
+  // InputIds are arranged as contiguous blocks per channel.  Do not mess with that.
   enum InputId {
     CH1_FREQ_INPUT,
     CH1_GATE_POLY_INPUT,
@@ -191,34 +192,37 @@ struct Zoxnoxious2203FMMulti : Module {
   };
 
 
-  // helper for the bulk of parameters:
-  enum ChannelParamOffset {
-    CH_FREQ_OFFSET,
-    CH_ALGORITHM_OFFSET,
-    CH_FEEDBACK_OFFSET,
-    CH_PARAMS_LEN
-  };
-  // these parameters are relative to an operator's first parameter
-  enum OperatorParamOffset {
-    OP_RATIO_OFFSET,
-    OP_DETUNE_OFFSET,
-    OP_LEVEL_OFFSET,
-    OP_ATTACK_RATE_OFFSET,
-    OP_DECAY_RATE_OFFSET,
-    OP_SUSTAIN_LEVEL_OFFSET,
-    OP_SUSTAIN_RATE_OFFSET,
-    OP_RELEASE_RATE_OFFSET,
-    OP_KEY_SCALE_OFFSET,
-    OP_ENV_MODE_OFFSET,
-    OP_PARAMS_LEN
-  };
   static constexpr int NUM_CHANNELS = 3;
   static constexpr int NUM_OPERATORS = 4;
+  // Rely on enum ordering to produce strides
+  static constexpr int CH_PARAMS_LEN = CH2_FREQ_KNOB_PARAM - CH1_FREQ_KNOB_PARAM;
+  static constexpr int OP_PARAMS_LEN = CH1_OP2_RATIO_KNOB_PARAM - CH1_OP1_RATIO_KNOB_PARAM;
+  static constexpr int CH_INPUTS_LEN = CH2_FREQ_INPUT - CH1_FREQ_INPUT;
 
-  static_assert(CH2_FREQ_KNOB_PARAM - CH1_FREQ_KNOB_PARAM == CH_PARAMS_LEN,
-                "Channel parameter stride mismatch");
-  static_assert(CH1_OP2_RATIO_KNOB_PARAM - CH1_OP1_RATIO_KNOB_PARAM == OP_PARAMS_LEN,
-                "Operator parameter stride mismatch");
+  static constexpr int getChannelParamId(int channel, ParamId ch1ParamId) {
+    return ch1ParamId + channel * CH_PARAMS_LEN;
+  }
+
+  static constexpr int getOperatorParamId(int channel, int op, ParamId ch1Op1ParamId) {
+    return ch1Op1ParamId + (channel * NUM_OPERATORS + op) * OP_PARAMS_LEN;
+  }
+
+  static constexpr int getChannelInputId(int channel, InputId ch1InputId) {
+    return ch1InputId + channel * CH_INPUTS_LEN;
+  }
+  static constexpr int getChannelFreqClipLightId(int channel) {
+    return CH1_FREQ_CLIP_LIGHT + channel;
+  }
+
+  static_assert(CH3_FREQ_KNOB_PARAM - CH2_FREQ_KNOB_PARAM == CH_PARAMS_LEN,
+                "Inconsistent channel parameter stride");
+  static_assert(CH1_OP3_RATIO_KNOB_PARAM - CH1_OP2_RATIO_KNOB_PARAM == OP_PARAMS_LEN,
+                "Inconsistent operator parameter stride");
+  static_assert(CH2_OP1_RATIO_KNOB_PARAM - CH1_OP1_RATIO_KNOB_PARAM ==
+                NUM_OPERATORS * OP_PARAMS_LEN,
+                "Inconsistent channel operator stride");
+  static_assert(CH3_FREQ_INPUT - CH2_FREQ_INPUT == CH_INPUTS_LEN,
+                "Inconsistent channel input stride");
 
   // snapshot the registers and send it over the expander interface
   // at the clock divider rate.
@@ -340,7 +344,7 @@ private:
     const std::string prefix = "CH" + std::to_string(channel + 1) +
       " OP" + std::to_string(op + 1) + " ";
 
-    configSwitch(getOperatorParamId(channel, op, OP_RATIO_OFFSET),
+    configSwitch(getOperatorParamId(channel, op, CH1_OP1_RATIO_KNOB_PARAM),
                  0.f, 15.f, 1.f, prefix + "Ratio",
                  {
                    "0.5x", "1x", "2x", "3x",
@@ -349,33 +353,33 @@ private:
                    "12x",  "13x", "14x", "15x"
                  });
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_DETUNE_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_DETUNE_KNOB_PARAM),
                        -3.f, 3.f, 0.f, prefix + "Detune");
 
     // OP4 (op==3) is a carrier in every algorithm.
     // Default to a single audible operator per channel.
-    configSteppedParam(getOperatorParamId(channel, op, OP_LEVEL_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_LEVEL_KNOB_PARAM),
                        0.f, 127.f, op == 3 ? 127.f : 0.f, prefix + "Level");
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_ATTACK_RATE_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_ATTACK_RATE_KNOB_PARAM),
                        0.f, 31.f, 31.f, prefix + "Attack Rate");
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_DECAY_RATE_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_DECAY_RATE_KNOB_PARAM),
                        0.f, 31.f, 0.f, prefix + "Decay Rate");
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_SUSTAIN_LEVEL_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_SUSTAIN_LEVEL_KNOB_PARAM),
                        0.f, 15.f, 15.f, prefix + "Sustain Level");
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_SUSTAIN_RATE_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_SUSTAIN_RATE_KNOB_PARAM),
                        0.f, 31.f, 0.f, prefix + "Sustain Rate");
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_RELEASE_RATE_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_RELEASE_RATE_KNOB_PARAM),
                        0.f, 15.f, 8.f, prefix + "Release Rate");
 
-    configSteppedParam(getOperatorParamId(channel, op, OP_KEY_SCALE_OFFSET),
+    configSteppedParam(getOperatorParamId(channel, op, CH1_OP1_KEY_SCALE_KNOB_PARAM),
                        0.f, 3.f, 0.f, prefix + "Key Scale");
 
-    configSwitch(getOperatorParamId(channel, op, OP_ENV_MODE_OFFSET),
+    configSwitch(getOperatorParamId(channel, op, CH1_OP1_ENV_MODE_KNOB_PARAM),
                  0.f, 8.f, 0.f, prefix + "Envelope Mode",
                  {
                    "Normal",
@@ -391,14 +395,6 @@ private:
 
   }
 
-  static constexpr int getChannelParamId(int channel, ChannelParamOffset offset) {
-    return CH1_FREQ_KNOB_PARAM + channel * CH_PARAMS_LEN + offset;
-  }
-
-  static constexpr int getOperatorParamId(int channel, int op, OperatorParamOffset offset) {
-    return CH1_OP1_RATIO_KNOB_PARAM +
-      (channel * NUM_OPERATORS + op) * OP_PARAMS_LEN + offset;
-  }
 
   bool isHardwarePresent() const {
     return leftExpander.module && leftExpander.module->model == modelZoxnoxious2203SSG;
@@ -421,10 +417,16 @@ private:
   void buildAlgorithmFeedbackRegister(int channel) {
     //  0xB0 range
     const uint8_t algorithm =
-      static_cast<uint8_t>(params[getChannelParamId(channel, CH_ALGORITHM_OFFSET)].getValue());
+      static_cast<uint8_t>(params[
+                             getChannelParamId(channel, CH1_ALGORITHM_KNOB_PARAM)].getValue());
+    const float feedbackBias =
+      params[getChannelParamId(channel, CH1_FEEDBACK_KNOB_PARAM)].getValue();
+    const float feedbackCV =
+      inputs[getChannelInputId(channel, CH1_FEEDBACK_INPUT)].getVoltage();
 
-    const uint8_t feedback =
-      static_cast<uint8_t>(params[getChannelParamId(channel, CH_FEEDBACK_OFFSET)].getValue());
+    const uint8_t feedback = static_cast<uint8_t>(
+      std::round(clamp(feedbackBias + feedbackCV * 0.7f, 0.f, 7.f)));
+
     const uint8_t address = 0xB0 + channel;
     const uint8_t value = ((feedback & 0x07) << 3) | (algorithm & 0x07);
     setFmRegister(address, value);
