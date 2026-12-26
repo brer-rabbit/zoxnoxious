@@ -2,8 +2,13 @@
 
 #include <array>
 #include <bitset>
+#include <cmath>
 #include <cstdint>
 
+#include "plugin.hpp"
+
+
+namespace zox {
 
 // expander messaging
 
@@ -24,3 +29,32 @@ struct Z2203HardwareMessage {
   bool interfaceConnected = false;
   int fmOutputId = -1;
 };
+
+static constexpr float ym2203MasterClockHz = 3579500.f;
+
+// Map normalized frequency knob and 1V/oct CV to C0-C8, as this is common between SSG & FM.
+// Set clipped if it's outside the range
+inline float calculateFrequencyHz(float knob, float cv, bool& clipped) {
+  const float requestedVoltage = knob * 8.f + cv;
+
+  clipped |= requestedVoltage < 0.f || requestedVoltage > 8.f;
+  const float voltage = clamp(requestedVoltage, 0.f, 8.f);
+  return rack::dsp::FREQ_C4 * std::exp2(voltage - 4.f);
+}
+
+
+static constexpr int YM2203_NUM_CHANNELS = 3;
+static constexpr int YM2203_NUM_OPERATORS = 4;
+
+// YM2203 operator register ordering is OP1, OP3, OP2, OP4.
+static constexpr uint8_t fmOperatorOffsets[YM2203_NUM_OPERATORS] = {
+  0x00, 0x08, 0x04, 0x0C
+};
+
+static constexpr uint8_t getOperatorRegisterAddress(
+    uint8_t base, int channel, int op) {
+  return base + fmOperatorOffsets[op] + channel;
+}
+
+
+} // namespace zox

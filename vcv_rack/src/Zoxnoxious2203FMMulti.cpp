@@ -192,8 +192,6 @@ struct Zoxnoxious2203FMMulti : Module {
   };
 
 
-  static constexpr int NUM_CHANNELS = 3;
-  static constexpr int NUM_OPERATORS = 4;
   // Rely on enum ordering to produce strides
   static constexpr int CH_PARAMS_LEN = CH2_FREQ_KNOB_PARAM - CH1_FREQ_KNOB_PARAM;
   static constexpr int OP_PARAMS_LEN = CH1_OP2_RATIO_KNOB_PARAM - CH1_OP1_RATIO_KNOB_PARAM;
@@ -204,7 +202,7 @@ struct Zoxnoxious2203FMMulti : Module {
   }
 
   static constexpr int getOperatorParamId(int channel, int op, ParamId ch1Op1ParamId) {
-    return ch1Op1ParamId + (channel * NUM_OPERATORS + op) * OP_PARAMS_LEN;
+    return ch1Op1ParamId + (channel * YM2203_NUM_OPERATORS + op) * OP_PARAMS_LEN;
   }
 
   static constexpr int getChannelInputId(int channel, InputId ch1InputId) {
@@ -219,7 +217,7 @@ struct Zoxnoxious2203FMMulti : Module {
   static_assert(CH1_OP3_RATIO_KNOB_PARAM - CH1_OP2_RATIO_KNOB_PARAM == OP_PARAMS_LEN,
                 "Inconsistent operator parameter stride");
   static_assert(CH2_OP1_RATIO_KNOB_PARAM - CH1_OP1_RATIO_KNOB_PARAM ==
-                NUM_OPERATORS * OP_PARAMS_LEN,
+                YM2203_NUM_OPERATORS * OP_PARAMS_LEN,
                 "Inconsistent channel operator stride");
   static_assert(CH3_FREQ_INPUT - CH2_FREQ_INPUT == CH_INPUTS_LEN,
                 "Inconsistent channel input stride");
@@ -230,30 +228,34 @@ struct Zoxnoxious2203FMMulti : Module {
   Z2203HardwareMessage hardwareMessages[2];
   dsp::ClockDivider registerPollClockDivider;
 
+  // latch operator gate via schmitt trigger
+  dsp::SchmittTrigger operatorGates[YM2203_NUM_CHANNELS][YM2203_NUM_OPERATORS];
+
+
   Zoxnoxious2203FMMulti() {
     config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 
     configParam(CH1_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
-    configParam(CH1_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 7.f, "Algorithm");
+    configParam(CH1_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 7.f, "Ch1 Algorithm");
     paramQuantities[CH1_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
-    configParam(CH1_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
+    configParam(CH1_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "Ch1 Feedback");
     paramQuantities[CH1_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
 
-    configParam(CH2_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
-    configParam(CH2_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Algorithm");
+    configParam(CH2_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch2 Frequency", " V", 0.f, 8.f);
+    configParam(CH2_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Ch2 Algorithm");
     paramQuantities[CH2_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
-    configParam(CH2_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
+    configParam(CH2_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "Ch2 Feedback");
     paramQuantities[CH2_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
 
-    configParam(CH3_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch1 Frequency", " V", 0.f, 8.f);
-    configParam(CH3_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Algorithm");
+    configParam(CH3_FREQ_KNOB_PARAM, 0.f, 1.f, 0.5f, "Ch3 Frequency", " V", 0.f, 8.f);
+    configParam(CH3_ALGORITHM_KNOB_PARAM, 0.f, 7.f, 0.f, "Ch3 Algorithm");
     paramQuantities[CH3_ALGORITHM_KNOB_PARAM]->snapEnabled = true;
-    configParam(CH3_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "");
+    configParam(CH3_FEEDBACK_KNOB_PARAM, 0.f, 7.f, 0.f, "Ch3 Feedback");
     paramQuantities[CH3_FEEDBACK_KNOB_PARAM]->snapEnabled = true;
 
     // Configure all FM operator parameters
-    for (int channel = 0; channel < NUM_CHANNELS; ++channel) {
-      for (int op = 0; op < NUM_OPERATORS; ++op) {
+    for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
+      for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
         configOperatorParams(channel, op);
       }
     }
@@ -296,12 +298,31 @@ struct Zoxnoxious2203FMMulti : Module {
   void process(const ProcessArgs& args) override {
     bool isRegisterPollClockTick = registerPollClockDivider.process();
 
+
+    for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
+      // any channel related audio processing goes here
+      processOperatorGates(channel);
+    }
+
     if (isRegisterPollClockTick) {
+      // poll for registers at the MIDI poll rate
 
       if (isHardwarePresent()) {
         // build all the registers
-        for (int ch = 0; ch < NUM_CHANNELS; ++ch) {
-          buildAlgorithmFeedbackRegister(ch);
+        for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
+          buildAlgorithmFeedbackRegister(channel);
+          buildFrequencyRegisters(channel);
+
+          for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
+            buildDetuneMultipleRegister(channel, op);
+            buildTotalLevelRegister(channel, op);
+            buildKeyScaleAttackRegister(channel, op);
+            buildDecayRateRegister(channel, op);
+            buildSustainRateRegister(channel, op);
+            buildSustainLevelReleaseRegister(channel, op);
+            //buildSsgEgRegister(channel, op);
+          }
+
         }
 
         fmSnapshot.valid = true;
@@ -396,6 +417,7 @@ private:
   }
 
 
+  // slightly misnamed-- but choose to only build and send registers if the approp module is adjacent
   bool isHardwarePresent() const {
     return leftExpander.module && leftExpander.module->model == modelZoxnoxious2203SSG;
   }
@@ -410,6 +432,30 @@ private:
     auto* toSsg = static_cast<Z2203FmMessage*>(leftExpander.module->rightExpander.producerMessage);
     *toSsg = fmSnapshot;
     leftExpander.module->rightExpander.requestMessageFlip();
+  }
+
+
+  // note on/off handling: gates.
+  // behavior: using a polyvoltage user should be able to trigger individual
+  // operators.  A mono voltage applies to all operators.
+  // keyMask per channel set to which operators have a gate signal set.
+  // This is not intended to be YM2203 register format, just which operators are set.
+
+  void processOperatorGates(int channel) {
+    auto& gateInput = inputs[getChannelInputId(channel, CH1_GATE_POLY_INPUT)];
+    uint8_t keyMask = 0;
+
+    for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
+      auto& gate = operatorGates[channel][op];
+
+      gate.process(gateInput.getPolyVoltage(op), 0.1f, 1.f);
+
+      if (gate.isHigh()) {
+        keyMask |= (1u << op);
+      }
+    }
+
+    fmSnapshot.keyMasks[channel] = keyMask;
   }
 
 
@@ -429,6 +475,152 @@ private:
 
     const uint8_t address = 0xB0 + channel;
     const uint8_t value = ((feedback & 0x07) << 3) | (algorithm & 0x07);
+    setFmRegister(address, value);
+  }
+
+
+  // YM2203 FM frequency calculation
+  //
+  // The FM engine advances once every 72 master clock cycles
+  // (prescaler of 6 selected by register 0x2D, 12 operator time slots).
+  // One complete waveform cycle spans 2^20 phase accumulator units.
+  //
+  // frequency = (masterClock / 72) * FNUM * 2^(BLOCK-1) / 2^20
+  //
+  // Rearrange to calculate FNUM from the requested frequency in Hz,
+  // this scales frequency in Hz to FNUM at block 1
+  static constexpr float fmFrequencyScale = 72.f * 1048576.f / ym2203MasterClockHz;
+  // register field width constraints:
+  static constexpr int fmMaxFNumber = 2047;
+  static constexpr int fmMaxBlock = 7;
+
+  // convert frequency in Hz to the YM2203's packed BLOCK and FNUM fields
+  uint16_t calculateFmFrequency(float frequency) {
+    // Start at block 0 and maximize F-number resolution.
+    float fNumber = frequency * fmFrequencyScale * 2.f;
+    int block = 0;
+
+    // search for lowest block number that can represent the given frequency:
+    // maximize F-number resolution and minimize pitch quantization error
+    while (fNumber >= fmMaxFNumber + 0.5f && block < fmMaxBlock) {
+      fNumber *= 0.5f;
+      ++block;
+    }
+
+    // clamp to the hardware limits before rounding to an integer:
+    // pack BLOCK into bits 13-11 and FNUM into bits 10-0
+    const uint16_t roundedFNumber = static_cast<uint16_t>(
+      std::round(clamp(fNumber, 0.f, static_cast<float>(fmMaxFNumber))));
+
+    return static_cast<uint16_t>((block << 11) | roundedFNumber);
+  }
+
+  // convert Rack pitch controls to the YM2203 channel frequency registers
+  void buildFrequencyRegisters(int channel) {
+    bool clipped = false;
+
+    // frequency based on Rack's C4 pitch reference
+    const float frequency = calculateFrequencyHz(
+      params[getChannelParamId(channel, CH1_FREQ_KNOB_PARAM)].getValue(),
+      inputs[getChannelInputId(channel, CH1_FREQ_INPUT)].getVoltage(),
+      clipped);
+
+
+    const uint16_t packedFrequency = calculateFmFrequency(frequency);
+
+    // YM2203 frequency register pair
+    //   0xA4-0xA6: bits 5-3 = BLOCK, bits 2-0 = FNUM[10:8]
+    //   0xA0-0xA2: bits 7-0 = FNUM[7:0]
+    // The high byte must precede the low byte during hardware writes
+    // Write sequencing is handled by the SSG module
+    setFmRegister(0xA4 + channel, (packedFrequency >> 8) & 0x3F);
+    setFmRegister(0xA0 + channel, packedFrequency & 0xFF);
+
+    lights[getChannelFreqClipLightId(channel)].setBrightness(clipped ? 1.f : 0.f);
+  }
+
+
+  void buildDetuneMultipleRegister(int channel, int op) {
+    const int detune = static_cast<int>(
+      params[getOperatorParamId(channel, op, CH1_OP1_DETUNE_KNOB_PARAM)].getValue());
+
+    const uint8_t multiple = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_RATIO_KNOB_PARAM)].getValue());
+
+    // DT uses sign-magnitude encoding. Bit 2 selects negative detune.
+    const uint8_t detuneValue = detune < 0 ? (0x04 | -detune) : detune;
+
+    // DT/MULT: bits 6-4 = detune, bits 3-0 = frequency multiplier.
+    const uint8_t address = getOperatorRegisterAddress(0x30, channel, op);
+    const uint8_t value = (detuneValue << 4) | (multiple & 0x0F);
+
+    setFmRegister(address, value);
+  }
+
+  void buildTotalLevelRegister(int channel, int op) {
+    const float levelBias =
+      params[getOperatorParamId(channel, op, CH1_OP1_LEVEL_KNOB_PARAM)].getValue();
+    const float levelCV =
+      inputs[getChannelInputId(channel, CH1_OP1_LEVEL_INPUT) + op].getVoltage();
+    // Add CV to the knob bias. 10V spans the full 7-bit level range.
+    const uint8_t level =
+      static_cast<uint8_t>(std::round(clamp(levelBias + levelCV * 12.7f, 0.f, 127.f)));
+
+    // TL specifies attenuation. Reverse the level so higher means louder
+    const uint8_t address = getOperatorRegisterAddress(0x40, channel, op);
+    const uint8_t value = 127 - level;
+
+    setFmRegister(address, value);
+  }
+
+  void buildKeyScaleAttackRegister(int channel, int op) {
+    const uint8_t keyScale = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_KEY_SCALE_KNOB_PARAM)].getValue());
+
+    const uint8_t attackRate = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_ATTACK_RATE_KNOB_PARAM)].getValue());
+
+    // KS/AR: bits 7-6 = key scale, bits 4-0 = attack rate.
+    const uint8_t address = getOperatorRegisterAddress(0x50, channel, op);
+    const uint8_t value = ((keyScale & 0x03) << 6) | (attackRate & 0x1F);
+
+    setFmRegister(address, value);
+  }
+
+  void buildDecayRateRegister(int channel, int op) {
+    const uint8_t decayRate = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_DECAY_RATE_KNOB_PARAM)].getValue());
+
+    // DR: bits 4-0 = decay rate.
+    const uint8_t address = getOperatorRegisterAddress(0x60, channel, op);
+
+    setFmRegister(address, decayRate & 0x1F);
+  }
+
+  void buildSustainRateRegister(int channel, int op) {
+    const uint8_t sustainRate = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_SUSTAIN_RATE_KNOB_PARAM)].getValue());
+
+    // SR: bits 4-0 = sustain rate.
+    const uint8_t address = getOperatorRegisterAddress(0x70, channel, op);
+
+    setFmRegister(address, sustainRate & 0x1F);
+  }
+
+  void buildSustainLevelReleaseRegister(int channel, int op) {
+    const uint8_t sustainLevel = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_SUSTAIN_LEVEL_KNOB_PARAM)].getValue());
+
+    const uint8_t releaseRate = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_RELEASE_RATE_KNOB_PARAM)].getValue());
+
+    // SL specifies attenuation; reverse for conventional sustain level control
+    const uint8_t sustainAttenuation = 15 - sustainLevel;
+
+    // SL/RR: bits 7-4 = sustain level, bits 3-0 = release rate
+    const uint8_t address = getOperatorRegisterAddress(0x80, channel, op);
+    const uint8_t value = (sustainAttenuation << 4) | (releaseRate & 0x0F);
+
     setFmRegister(address, value);
   }
 

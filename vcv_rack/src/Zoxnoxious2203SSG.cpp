@@ -1,6 +1,5 @@
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <string>
@@ -37,7 +36,6 @@ namespace zox {
 //                         update both shadows
 
 
-static constexpr float ym2203MasterClockHz = 3579500.f;
 static constexpr float ssgEnvDivider = 1024.f;
 static constexpr float ssgToneDivider = 64.f;  // 16 * prescaler
 static constexpr float ssgMaxTonePeriod = 4095.f;
@@ -47,6 +45,7 @@ static constexpr uint16_t INVALID_REGISTER_VALUE = 0x100;
 static constexpr size_t SSG_REGISTER_COUNT = 14;
 static constexpr size_t MAX_REGISTER_WRITES = 128;
 
+// SSG Registers
 static constexpr uint8_t chAFineRegister = 0x00;
 static constexpr uint8_t chARoughRegister = 0x01;
 static constexpr uint8_t chBFineRegister = 0x02;
@@ -63,6 +62,11 @@ static constexpr uint8_t envFrequencyRoughRegister = 0x0C;
 static constexpr uint8_t envShapeControlRegister = 0x0D;
 
 static constexpr uint8_t releaseEnvelopeShape = 0x00;
+
+// FM Registers
+static constexpr uint8_t fmKeyControlRegister = 0x28;
+
+
 
 struct RegisterWrite {
   uint8_t address;
@@ -194,6 +198,10 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   // registers sent to YM2203: test it's a valid register and frontend specified new value
   std::array<uint8_t, 256> fmLastSentRegisters{};
   std::bitset<256> fmLastSentValid{};
+  // FM operator key state, independently tracked per channel.
+  std::array<uint8_t, YM2203_NUM_CHANNELS> fmLastSentKeyMasks{};
+  std::bitset<YM2203_NUM_CHANNELS> fmLastSentKeyValid{};
+
 
   Zoxnoxious2203SSG() {
     setParticipant(this);
@@ -288,7 +296,12 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     appendSsgRegisterWrites(registerWrites, writeCount);
 
     if (isFmExpanderPresent()) {
-      appendFmRegisterWrites(registerWrites, writeCount);
+      const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
+      if (fromFm->valid) {
+        appendFmRegisterWrites(*fromFm, registerWrites, writeCount);
+        // key writes should be after frequency and op config
+        appendFmKeyWrites(*fromFm, registerWrites, writeCount);
+      }
     }
 
 
@@ -326,6 +339,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   void onAttach() override {
     ssgSentRegisters.fill(INVALID_REGISTER_VALUE);
     fmLastSentValid.reset();
+    fmLastSentKeyValid.reset();
 
     if (lifecycle.nameService == nullptr) {
       return;
@@ -343,11 +357,14 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     // - Synchronize the hardware with the new frontend
     if (e.side == 1) {
       fmLastSentValid.reset();
+      fmLastSentKeyValid.reset();
 
       for (auto& message : fmMessages) {
         message.valid = false;
       }
     }
+
+    // TODO: on disconnect must generate a key-off for any operator
   }
 
 
@@ -363,16 +380,10 @@ private:
     // tone is 12 bits so it's handled a tad differently.
     // Calculate the 12 bit frequency, using Rack's C4 == 0V as
     // the standard.  Map combined knob & CV to C0-C8.
-    const float freqBias = params[FREQ_KNOB_PARAM].getValue() * 8.f;
-    const float freqOffset = inputs[FREQ_INPUT].getPolyVoltage(channel);
-    const float requestedVoltage = freqBias + freqOffset;
-
-    clipped |= requestedVoltage < 0.f || requestedVoltage > 8.f;
-
-    const float voltage = clamp(requestedVoltage, 0.f, 8.f);
-    const float frequency = dsp::FREQ_C4 * std::exp2(voltage - 4.f);
+    const float frequency = calculateFrequencyHz(params[FREQ_KNOB_PARAM].getValue(),
+                                                 inputs[FREQ_INPUT].getPolyVoltage(channel),
+                                                 clipped);
     const float period = ym2203MasterClockHz / (ssgToneDivider * frequency);
-
     return static_cast<uint16_t>(std::round(clamp(period, 1.f, ssgMaxTonePeriod)));
   }
 
@@ -547,32 +558,91 @@ private:
       rightExpander.module->model == modelZoxnoxious2203FMMulti;
   }
 
-  void appendFmRegisterWrites(RegisterWriteBuffer& registerWrites, size_t& writeCount) {
-    const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
+  void appendFmRegisterWrites(const Z2203FmMessage& fromFm,
+                              RegisterWriteBuffer& registerWrites,
+                              size_t& writeCount) {
+    // TODO: Timer and channel mode configuration.
+    //appendFmTimerWrites(fromFm, registerWrites, writeCount);
 
-    if (!fromFm->valid) {
-      return;
-    }
+    // Operator parameters.
+    appendFmRegisterRange(fromFm, 0x30, 0x9E, registerWrites, writeCount);
 
-    // TODO: as register support increase the addresses below will be expanded
-    for (int address = 0xB0; address <= 0xB2; ++address) {
+    // Channel algorithm and feedback.
+    appendFmRegisterRange(fromFm, 0xB0, 0xB2, registerWrites, writeCount);
 
-      if (!fromFm->validRegisters.test(address)) {
+    // Channel frequency registers require paired writes.
+    appendFmFrequencyWrites(fromFm, registerWrites, writeCount);
+
+    // TODO: Independent operator frequencies in CH3 special mode.
+    //appendFmCh3FrequencyWrites(fromFm, registerWrites, writeCount);
+  }
+
+
+  void appendFmRegisterRange(const Z2203FmMessage& fromFm,
+                             int firstAddress, int lastAddress,
+                             RegisterWriteBuffer& registerWrites,
+                             size_t& writeCount) {
+    for (int address = firstAddress; address <= lastAddress; ++address) {
+      if (!fromFm.validRegisters.test(address)) {
         continue;
       }
 
-      const uint8_t value = fromFm->registers[address];
+      const uint8_t value = fromFm.registers[address];
 
-      if (!fmLastSentValid.test(address) || fmLastSentRegisters[address] != value) {
-        // Append register write to outgoing MIDI data.
-        if (writeCount >= registerWrites.size()) {
-          return;
-        }
-
-        registerWrites[writeCount++] = {static_cast<uint8_t>(address), value};
+      if (fmLastSentValid.test(address) && fmLastSentRegisters[address] == value) {
+        continue;
       }
+
+      if (writeCount >= registerWrites.size()) {
+        WARN("appending FM registers full; skipping register addr %d and beyond", address);
+        return;
+      }
+
+      registerWrites[writeCount++] = { static_cast<uint8_t>(address), value };
     }
   }
+
+
+  void appendFmFrequencyWrites(const Z2203FmMessage& fromFm,
+                               RegisterWriteBuffer& registerWrites,
+                               size_t& writeCount) {
+
+    for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
+      const uint8_t highAddress = 0xA4 + channel;
+      const uint8_t lowAddress = 0xA0 + channel;
+
+      // Both halves must be available before updating the frequency.
+      if (!fromFm.validRegisters.test(highAddress) || !fromFm.validRegisters.test(lowAddress)) {
+        continue;
+      }
+
+      const uint8_t highValue = fromFm.registers[highAddress];
+      const uint8_t lowValue = fromFm.registers[lowAddress];
+
+      const bool highChanged =
+        !fmLastSentValid.test(highAddress) || fmLastSentRegisters[highAddress] != highValue;
+
+      const bool lowChanged =
+        !fmLastSentValid.test(lowAddress) || fmLastSentRegisters[lowAddress] != lowValue;
+
+      if (!highChanged && !lowChanged) {
+        continue;
+      }
+
+      // Reserve space for the complete frequency register pair.
+      if (writeCount + 2 > registerWrites.size()) {
+        return;
+      }
+
+      // YM2203 shares the frequency high-byte latch across channels.
+      // Writing the low byte commits both halves to the selected channel.
+      registerWrites[writeCount++] = {highAddress, highValue};
+      registerWrites[writeCount++] = {lowAddress, lowValue};
+    }
+  }
+
+
+
 
   // record that the register has been sent via MIDI to hardware.  Assume hardware accepts.
   void commitRegisterWrites(const RegisterWriteBuffer& writes, size_t writeCount) {
@@ -582,12 +652,43 @@ private:
       if (write.address < SSG_REGISTER_COUNT) {
         ssgSentRegisters[write.address] = write.value;
       }
-      // TODO: this range will expand as FM functionality increases.
-      // Eventually this should just be an else statement with no if condition
-      else if (write.address >= 0xB0 && write.address <= 0xB2) {
+      else if (write.address == fmKeyControlRegister) {
+        const uint8_t channel = write.value & 0x03;
+        const uint8_t keyMask = write.value >> 4;
+
+        if (channel < fmLastSentKeyMasks.size()) {
+          fmLastSentKeyMasks[channel] = keyMask;
+          fmLastSentKeyValid.set(channel);
+        }
+      }
+      else {
         fmLastSentRegisters[write.address] = write.value;
         fmLastSentValid.set(write.address);
       }
+    }
+  }
+
+
+  void appendFmKeyWrites(const Z2203FmMessage& fromFm,
+                         RegisterWriteBuffer& registerWrites,
+                         size_t& writeCount) {
+    for (size_t channel = 0; channel < fromFm.keyMasks.size(); ++channel) {
+      const uint8_t keyMask = fromFm.keyMasks[channel] & 0x0F;
+
+      if (fmLastSentKeyValid.test(channel) && fmLastSentKeyMasks[channel] == keyMask) {
+        // no need to write
+        continue;
+      }
+
+      if (writeCount >= registerWrites.size()) {
+        // can't do anything more
+        return;
+      }
+
+      // Bits 7-4: operator key states, bits 1-0: channel.
+      const uint8_t value = (keyMask << 4) | channel;
+
+      registerWrites[writeCount++] = {fmKeyControlRegister, value};
     }
   }
 
