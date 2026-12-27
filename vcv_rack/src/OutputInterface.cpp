@@ -257,8 +257,8 @@ void OutputInterface::process(const ProcessArgs& args) {
                                           midiPollClockDivider.getDivision(),
                                           slot->props.midiChannel,
                                           midiOutMessage)) {
-            INFO("frame %" PRId64 ": midi: slot %ld module id %" PRId64 " send message %02X",
-                 args.frame, i, slot->participant->getModuleId(), midiOutMessage.getNote());
+            //INFO("frame %" PRId64 ": midi: slot %ld module id %" PRId64 " send message %02X",
+            //args.frame, i, slot->participant->getModuleId(), midiOutMessage.getNote());
             midiOutput.sendMidiMessage(midiOutMessage);
           }
       }

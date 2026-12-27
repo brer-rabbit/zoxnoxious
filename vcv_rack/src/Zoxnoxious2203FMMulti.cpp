@@ -320,7 +320,7 @@ struct Zoxnoxious2203FMMulti : Module {
             buildDecayRateRegister(channel, op);
             buildSustainRateRegister(channel, op);
             buildSustainLevelReleaseRegister(channel, op);
-            //buildSsgEgRegister(channel, op);
+            buildSsgEgRegister(channel, op);
           }
 
         }
@@ -624,6 +624,16 @@ private:
     setFmRegister(address, value);
   }
 
+  void buildSsgEgRegister(int channel, int op) {
+    const uint8_t envMode = static_cast<uint8_t>(
+      params[getOperatorParamId(channel, op, CH1_OP1_ENV_MODE_KNOB_PARAM)].getValue());
+
+    // SSG-EG: bit 3 = enable, bits 2-0 = envelope shape
+    const uint8_t address = getOperatorRegisterAddress(0x90, channel, op);
+    const uint8_t value = envMode == 0 ? 0 : 0x08 | (envMode - 1);
+
+    setFmRegister(address, value);
+  }
 
 };
 

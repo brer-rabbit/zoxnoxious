@@ -201,7 +201,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   // FM operator key state, independently tracked per channel.
   std::array<uint8_t, YM2203_NUM_CHANNELS> fmLastSentKeyMasks{};
   std::bitset<YM2203_NUM_CHANNELS> fmLastSentKeyValid{};
-
+  bool fmKeyOffPending = false; // set to true for next MIDI poll to silence all channels
 
   Zoxnoxious2203SSG() {
     setParticipant(this);
@@ -295,7 +295,12 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
 
     appendSsgRegisterWrites(registerWrites, writeCount);
 
-    if (isFmExpanderPresent()) {
+    if (fmKeyOffPending) {
+      if (appendFmKeyOffWrites(registerWrites, writeCount)) {
+        fmKeyOffPending = false;
+      }
+    }
+    else if (isFmExpanderPresent()) {
       const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
       if (fromFm->valid) {
         appendFmRegisterWrites(*fromFm, registerWrites, writeCount);
@@ -355,16 +360,22 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     // - Invalidate the FM register transmission cache
     // - Require a fresh, valid FM snapshot (happens next pullMidi() cycle
     // - Synchronize the hardware with the new frontend
-    if (e.side == 1) {
-      fmLastSentValid.reset();
-      fmLastSentKeyValid.reset();
-
-      for (auto& message : fmMessages) {
-        message.valid = false;
-      }
+    // - Set state to send note off for all channels
+    if (e.side != 1) {
+      return;
     }
 
-    // TODO: on disconnect must generate a key-off for any operator
+    // Silence all FM operators on the next MIDI poll.
+    fmKeyOffPending = true;
+
+    // Require complete synchronization with the new FM expander.
+    fmLastSentValid.reset();
+    fmLastSentKeyValid.reset();
+
+    // Require a fresh snapshot from the new FM expander.
+    for (auto& message : fmMessages) {
+      message.valid = false;
+    }
   }
 
 
@@ -669,8 +680,7 @@ private:
   }
 
 
-  void appendFmKeyWrites(const Z2203FmMessage& fromFm,
-                         RegisterWriteBuffer& registerWrites,
+  void appendFmKeyWrites(const Z2203FmMessage& fromFm, RegisterWriteBuffer& registerWrites,
                          size_t& writeCount) {
     for (size_t channel = 0; channel < fromFm.keyMasks.size(); ++channel) {
       const uint8_t keyMask = fromFm.keyMasks[channel] & 0x0F;
@@ -687,9 +697,23 @@ private:
 
       // Bits 7-4: operator key states, bits 1-0: channel.
       const uint8_t value = (keyMask << 4) | channel;
-
       registerWrites[writeCount++] = {fmKeyControlRegister, value};
     }
+  }
+
+  // send note off for all channels
+  bool appendFmKeyOffWrites(RegisterWriteBuffer& registerWrites, size_t& writeCount) {
+    // reserve space to release all FM channels together
+    if (writeCount + YM2203_NUM_CHANNELS > registerWrites.size()) {
+      return false;
+    }
+
+    // register 0x28 with operator bits cleared releases all operators
+    for (uint8_t channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
+      registerWrites[writeCount++] = {fmKeyControlRegister, channel};
+    }
+
+    return true;
   }
 
 };
