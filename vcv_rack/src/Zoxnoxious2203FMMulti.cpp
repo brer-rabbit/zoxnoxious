@@ -447,8 +447,13 @@ private:
 
     for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
       auto& gate = operatorGates[channel][op];
+      const auto event = gate.processEvent(gateInput.getPolyVoltage(op), 0.1f, 1.f);
 
-      gate.process(gateInput.getPolyVoltage(op), 0.1f, 1.f);
+      // Count both rising and falling edges, including transitions
+      // that return to the original state between MIDI polls.
+      if (event != dsp::SchmittTrigger::NONE) {
+        ++fmSnapshot.keyTransitionCounts[channel][op];
+      }
 
       if (gate.isHigh()) {
         keyMask |= (1u << op);

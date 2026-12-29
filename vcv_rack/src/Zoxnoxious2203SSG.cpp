@@ -199,8 +199,20 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
   std::array<uint8_t, 256> fmLastSentRegisters{};
   std::bitset<256> fmLastSentValid{};
   // FM operator key state, independently tracked per channel.
-  std::array<uint8_t, YM2203_NUM_CHANNELS> fmLastSentKeyMasks{};
-  std::bitset<YM2203_NUM_CHANNELS> fmLastSentKeyValid{};
+  // Key state is a bit tricky: FM module detects gates at audio rate,
+  // transmit over expander is done at MIDI/control rate.  The business
+  // rules enforced are:
+  //   1. If one or more gate transitions have occurred since the
+  //   previous control interval, invert the last transmitted gate
+  //   state.
+  //   2. Otherwise, reconcile the transmitted gate state with the
+  //   actual input gate state.
+  std::array<uint8_t, YM2203_NUM_CHANNELS> fmLastSentKeyMasks{}; // last xmit key state
+  std::bitset<YM2203_NUM_CHANNELS> fmLastSentKeyValid{}; // whether key state is known
+  // Transition counters from the last successfully consumed FM snapshot:
+  std::array<std::array<uint32_t, YM2203_NUM_OPERATORS>,
+             YM2203_NUM_CHANNELS> fmLastConsumedKeyTransitionCounts{};
+  bool fmKeyTransitionCountsValid = false; // valid baseline from FM frontend
   bool fmKeyOffPending = false; // set to true for next MIDI poll to silence all channels
 
   Zoxnoxious2203SSG() {
@@ -292,6 +304,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
                 int midiChannel, midi::Message &midiMessage) override {
     RegisterWriteBuffer registerWrites;
     size_t writeCount = 0;
+    const Z2203FmMessage* consumedFmSnapshot = nullptr;
 
     appendSsgRegisterWrites(registerWrites, writeCount);
 
@@ -305,21 +318,29 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
       if (fromFm->valid) {
         appendFmRegisterWrites(*fromFm, registerWrites, writeCount);
         // key writes should be after frequency and op config
-        appendFmKeyWrites(*fromFm, registerWrites, writeCount);
+        if (appendFmKeyWrites(*fromFm, registerWrites, writeCount)) {
+          consumedFmSnapshot = fromFm;
+        }
       }
     }
 
 
     // all registers calculated.  Send anything that changed or requires a write.
-    if (writeCount == 0) {
-      return false;
+    if (writeCount > 0) {
+      const uint8_t cardSysex = 0x0F + (midiChannel << 4); // channel should be 0-7
+
+      encodeRegisterWrites(registerWrites.data(), writeCount,
+                           cardSysex, midiMessage.bytes);
+
+      commitRegisterWrites(registerWrites, writeCount);
     }
 
-    const uint8_t cardSysex = 0x0F + (midiChannel << 4); // assumed 0-7 midiChannel
-    encodeRegisterWrites(registerWrites.data(), writeCount, cardSysex, midiMessage.bytes);
-    commitRegisterWrites(registerWrites, writeCount);
+    // Acknowledge FM gate events, independently of MIDI traffic.
+    if (consumedFmSnapshot) {
+      commitFmKeyTransitions(*consumedFmSnapshot);
+    }
 
-    return true;
+    return writeCount > 0;
   }
 
 
@@ -345,6 +366,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     ssgSentRegisters.fill(INVALID_REGISTER_VALUE);
     fmLastSentValid.reset();
     fmLastSentKeyValid.reset();
+    fmKeyTransitionCountsValid = false;
 
     if (lifecycle.nameService == nullptr) {
       return;
@@ -371,6 +393,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     // Require complete synchronization with the new FM expander.
     fmLastSentValid.reset();
     fmLastSentKeyValid.reset();
+    fmKeyTransitionCountsValid = false;
 
     // Require a fresh snapshot from the new FM expander.
     for (auto& message : fmMessages) {
@@ -654,6 +677,10 @@ private:
 
 
 
+  void commitFmKeyTransitions(const Z2203FmMessage& fromFm) {
+    fmLastConsumedKeyTransitionCounts = fromFm.keyTransitionCounts;
+    fmKeyTransitionCountsValid = true;
+  }
 
   // record that the register has been sent via MIDI to hardware.  Assume hardware accepts.
   void commitRegisterWrites(const RegisterWriteBuffer& writes, size_t writeCount) {
@@ -680,25 +707,61 @@ private:
   }
 
 
-  void appendFmKeyWrites(const Z2203FmMessage& fromFm, RegisterWriteBuffer& registerWrites,
+  uint8_t calculateCoalescedKeyMask(const Z2203FmMessage& fromFm, size_t channel) const {
+    const uint8_t actualKeyMask = fromFm.keyMasks[channel] & 0x0F;
+
+    // Previous  Actual  Transition  Next  Reason
+    // ----------------------------------------------------------
+    //    OFF     OFF       Yes      ON    Preserve short trigger
+    //    ON      ON        Yes      OFF   Preserve retrigger
+    //    OFF     ON        No       ON    Reconcile
+    //    ON      OFF       No       OFF   Reconcile
+
+    // Initial synchronization: no valid history to coalesce
+    if (!fmKeyTransitionCountsValid || !fmLastSentKeyValid.test(channel)) {
+      return actualKeyMask;
+    }
+
+    const uint8_t lastSentKeyMask = fmLastSentKeyMasks[channel];
+
+    // Identify operators with one or more unconsumed gate transitions
+    uint8_t transitionMask = 0;
+
+    for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
+      if (fromFm.keyTransitionCounts[channel][op] !=
+          fmLastConsumedKeyTransitionCounts[channel][op]) {
+        transitionMask |= (1u << op);
+      }
+    }
+
+    // Toggle operators with pending transitions or whose transmitted
+    // state differs from their actual gate state
+    const uint8_t reconcileMask = lastSentKeyMask ^ actualKeyMask;
+
+    return lastSentKeyMask ^ (transitionMask | reconcileMask);
+  }
+
+
+  bool appendFmKeyWrites(const Z2203FmMessage& fromFm, RegisterWriteBuffer& registerWrites,
                          size_t& writeCount) {
+    // conservative check for space to process all three channels
+    if (writeCount + YM2203_NUM_CHANNELS > registerWrites.size()) {
+      return false;
+    }
+
     for (size_t channel = 0; channel < fromFm.keyMasks.size(); ++channel) {
-      const uint8_t keyMask = fromFm.keyMasks[channel] & 0x0F;
+      const uint8_t keyMask = calculateCoalescedKeyMask(fromFm, channel);
 
       if (fmLastSentKeyValid.test(channel) && fmLastSentKeyMasks[channel] == keyMask) {
         // no need to write
         continue;
       }
 
-      if (writeCount >= registerWrites.size()) {
-        // can't do anything more
-        return;
-      }
-
-      // Bits 7-4: operator key states, bits 1-0: channel.
+      // Bits 7-4: operator key states, bits 1-0: channel
       const uint8_t value = (keyMask << 4) | channel;
       registerWrites[writeCount++] = {fmKeyControlRegister, value};
     }
+    return true;
   }
 
   // send note off for all channels

@@ -10,6 +10,10 @@
 
 namespace zox {
 
+static constexpr float ym2203MasterClockHz = 3579500.f;
+static constexpr int YM2203_NUM_CHANNELS = 3;
+static constexpr int YM2203_NUM_OPERATORS = 4;
+
 // expander messaging
 
 // from FM module to hardware:
@@ -20,7 +24,11 @@ struct Z2203FmMessage {
   std::array<uint8_t, 256> registers{}; // desired reg values indexed by address
   std::bitset<256> validRegisters; // which registers are managed by the frontend
 
-  std::array<uint8_t, 3> keyMasks{}; // desired key-on state of the four ops
+  // current operator gate states w/ bits 0-3 corresponding to OP1-OP4
+  std::array<uint8_t, YM2203_NUM_CHANNELS> keyMasks{};
+  // Incremented on every operator gate transition.
+  std::array<std::array<uint32_t, YM2203_NUM_OPERATORS>,
+             YM2203_NUM_CHANNELS> keyTransitionCounts{};
 };
 
 // from hardware to FM module
@@ -29,8 +37,6 @@ struct Z2203HardwareMessage {
   bool interfaceConnected = false;
   int fmOutputId = -1;
 };
-
-static constexpr float ym2203MasterClockHz = 3579500.f;
 
 // Map normalized frequency knob and 1V/oct CV to C0-C8, as this is common between SSG & FM.
 // Set clipped if it's outside the range
@@ -42,9 +48,6 @@ inline float calculateFrequencyHz(float knob, float cv, bool& clipped) {
   return rack::dsp::FREQ_C4 * std::exp2(voltage - 4.f);
 }
 
-
-static constexpr int YM2203_NUM_CHANNELS = 3;
-static constexpr int YM2203_NUM_OPERATORS = 4;
 
 // YM2203 operator register ordering is OP1, OP3, OP2, OP4.
 static constexpr uint8_t fmOperatorOffsets[YM2203_NUM_OPERATORS] = {
