@@ -228,8 +228,8 @@ struct Zoxnoxious2203FMMulti : Module {
   Z2203HardwareMessage hardwareMessages[2];
   dsp::ClockDivider registerPollClockDivider;
 
-  // latch operator gate via schmitt trigger
-  dsp::SchmittTrigger operatorGates[YM2203_NUM_CHANNELS][YM2203_NUM_OPERATORS];
+  // operators that have established an initial gate state
+  uint8_t initializedGates[YM2203_NUM_CHANNELS]{};
 
 
   Zoxnoxious2203FMMulti() {
@@ -440,27 +440,37 @@ private:
   // operators.  A mono voltage applies to all operators.
   // keyMask per channel set to which operators have a gate signal set.
   // This is not intended to be YM2203 register format, just which operators are set.
-
   void processOperatorGates(int channel) {
     auto& gateInput = inputs[getChannelInputId(channel, CH1_GATE_POLY_INPUT)];
-    uint8_t keyMask = 0;
 
-    for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
-      auto& gate = operatorGates[channel][op];
-      const auto event = gate.processEvent(gateInput.getPolyVoltage(op), 0.1f, 1.f);
+    // read all four operator gates, replicating monophonic inputs
+    const auto volts = gateInput.getPolyVoltageSimd<simd::float_4>(0);
 
-      // Count both rising and falling edges, including transitions
-      // that return to the original state between MIDI polls.
-      if (event != dsp::SchmittTrigger::NONE) {
-        ++fmSnapshot.keyTransitionCounts[channel][op];
-      }
+    // schmitt trigger thresholds, one bit per operator
+    const uint8_t high = simd::movemask(volts >= 1.f);
+    const uint8_t low = simd::movemask(volts <= 0.1f);
 
-      if (gate.isHigh()) {
-        keyMask |= (1u << op);
-      }
+    // preserve the previous state within the hysteresis band
+    const uint8_t previous = fmSnapshot.keyMasks[channel];
+    const uint8_t current = high | (previous & ~low);
+
+    // ignore transitions establishing an operator's initial state
+    const uint8_t changed = (previous ^ current) & initializedGates[channel];
+
+    initializedGates[channel] |= high | low;
+    fmSnapshot.keyMasks[channel] = current;
+
+    // typical case: most audio samples contain no gate transitions.
+    if (!changed) {
+      return;
     }
 
-    fmSnapshot.keyMasks[channel] = keyMask;
+    // Record both rising and falling edges.
+    for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
+      if (changed & (1u << op)) {
+        ++fmSnapshot.keyTransitionCounts[channel][op];
+      }
+    }
   }
 
 
