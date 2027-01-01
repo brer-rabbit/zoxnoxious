@@ -305,6 +305,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
     RegisterWriteBuffer registerWrites;
     size_t writeCount = 0;
     const Z2203FmMessage* consumedFmSnapshot = nullptr;
+    bool fmExpanderPresent = isFmExpanderPresent();
 
     appendSsgRegisterWrites(registerWrites, writeCount);
 
@@ -313,7 +314,7 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
         fmKeyOffPending = false;
       }
     }
-    else if (isFmExpanderPresent()) {
+    else if (fmExpanderPresent) {
       const auto *fromFm = static_cast<const Z2203FmMessage*>(rightExpander.consumerMessage);
       if (fromFm->valid) {
         appendFmRegisterWrites(*fromFm, registerWrites, writeCount);
@@ -324,20 +325,24 @@ struct Zoxnoxious2203SSG final : ParticipantAdapter, Participant {
       }
     }
 
-
     // all registers calculated.  Send anything that changed or requires a write.
     if (writeCount > 0) {
       const uint8_t cardSysex = 0x0F + (midiChannel << 4); // channel should be 0-7
-
       encodeRegisterWrites(registerWrites.data(), writeCount,
                            cardSysex, midiMessage.bytes);
-
       commitRegisterWrites(registerWrites, writeCount);
     }
 
     // Acknowledge FM gate events, independently of MIDI traffic.
     if (consumedFmSnapshot) {
       commitFmKeyTransitions(*consumedFmSnapshot);
+    }
+
+    if (fmExpanderPresent) {
+      Z2203HardwareMessage *toFmModule =
+        static_cast<Z2203HardwareMessage*>(rightExpander.module->leftExpander.producerMessage);
+      toFmModule->nextPullMidiFrame = args.frame + clockDivision;
+      rightExpander.module->leftExpander.requestMessageFlip();
     }
 
     return writeCount > 0;

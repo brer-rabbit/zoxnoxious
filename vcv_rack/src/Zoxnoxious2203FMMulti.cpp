@@ -226,7 +226,6 @@ struct Zoxnoxious2203FMMulti : Module {
   // at the clock divider rate.
   Z2203FmMessage fmSnapshot;
   Z2203HardwareMessage hardwareMessages[2];
-  dsp::ClockDivider registerPollClockDivider;
 
   // operators that have established an initial gate state
   uint8_t initializedGates[YM2203_NUM_CHANNELS]{};
@@ -290,63 +289,62 @@ struct Zoxnoxious2203FMMulti : Module {
     configInput(CH3_OP3_LEVEL_INPUT, "CH3 OP3 Level");
     configInput(CH3_OP4_LEVEL_INPUT, "CH3 OP4 Level");
 
-    registerPollClockDivider.setDivision(static_cast<int>(APP->engine->getSampleRate()) / midiPollRateHz);
     leftExpander.producerMessage = &hardwareMessages[0];
     leftExpander.consumerMessage = &hardwareMessages[1];
   }
 
   void process(const ProcessArgs& args) override {
-    bool isRegisterPollClockTick = registerPollClockDivider.process();
-
 
     for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
       // any channel related audio processing goes here
       processOperatorGates(channel);
     }
 
-    if (isRegisterPollClockTick) {
-      // poll for registers at the MIDI poll rate
+    if (!isSsgExpanderPresent()) {
+      return;
+    }
 
-      if (isHardwarePresent()) {
-        // build all the registers
-        for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
-          buildAlgorithmFeedbackRegister(channel);
-          buildFrequencyRegisters(channel);
+    const auto* fromHardware = static_cast<const Z2203HardwareMessage*>(
+      leftExpander.consumerMessage);
 
-          for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
-            buildDetuneMultipleRegister(channel, op);
-            buildTotalLevelRegister(channel, op);
-            buildKeyScaleAttackRegister(channel, op);
-            buildDecayRateRegister(channel, op);
-            buildSustainRateRegister(channel, op);
-            buildSustainLevelReleaseRegister(channel, op);
-            buildSsgEgRegister(channel, op);
-          }
+    // the SSG expander publshes when it will next provide the hardware
+    // with register state.  Since this is published from the FM module to
+    // SSG via expander, send it one frame early.
+    if (args.frame + 1 != fromHardware->nextPullMidiFrame) {
+      return;
+    }
 
-        }
+    // build all the registers
+    for (int channel = 0; channel < YM2203_NUM_CHANNELS; ++channel) {
+      buildAlgorithmFeedbackRegister(channel);
+      buildFrequencyRegisters(channel);
 
-        fmSnapshot.valid = true;
-
-        // copy state and message flip
-        publishFmState();
-
-        // Read hardware status
-        const auto* fromHardware = static_cast<const Z2203HardwareMessage*>(leftExpander.consumerMessage);
-
-        if (fromHardware && fromHardware->valid) {
-          // Process connectivity and output identifier.
-        }
-
-      }
-      else { // hardware not present
-        fmSnapshot.valid = false;
+      for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
+        buildDetuneMultipleRegister(channel, op);
+        buildTotalLevelRegister(channel, op);
+        buildKeyScaleAttackRegister(channel, op);
+        buildDecayRateRegister(channel, op);
+        buildSustainRateRegister(channel, op);
+        buildSustainLevelReleaseRegister(channel, op);
+        buildSsgEgRegister(channel, op);
       }
 
     }
+
+    // copy state and message flip
+    fmSnapshot.valid = true;
+    publishFmState();
   }
 
-  void onSampleRateChange(const SampleRateChangeEvent& e) override {
-    registerPollClockDivider.setDivision(static_cast<int>(e.sampleRate) / midiPollRateHz);
+  void onExpanderChange(const ExpanderChangeEvent& e) override {
+    if (e.side != 0) {
+      return;
+    }
+
+    // discard any schedule supplied by the previous SSG module
+    for (auto& message : hardwareMessages) {
+      message.nextPullMidiFrame = -1;
+    }
   }
 
 
@@ -418,7 +416,7 @@ private:
 
 
   // slightly misnamed-- but choose to only build and send registers if the approp module is adjacent
-  bool isHardwarePresent() const {
+  bool isSsgExpanderPresent() const {
     return leftExpander.module && leftExpander.module->model == modelZoxnoxious2203SSG;
   }
 

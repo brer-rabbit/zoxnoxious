@@ -33,9 +33,7 @@ struct Z2203FmMessage {
 
 // from hardware to FM module
 struct Z2203HardwareMessage {
-  bool valid = false;
-  bool interfaceConnected = false;
-  int fmOutputId = -1;
+  int64_t nextPullMidiFrame = -1;
 };
 
 // Map normalized frequency knob and 1V/oct CV to C0-C8, as this is common between SSG & FM.
