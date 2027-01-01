@@ -556,16 +556,26 @@ private:
 
 
   void buildDetuneMultipleRegister(int channel, int op) {
-    const int detune = static_cast<int>(
-      params[getOperatorParamId(channel, op, CH1_OP1_DETUNE_KNOB_PARAM)].getValue());
+    const float detuneBias =
+      params[getOperatorParamId(channel, op, CH1_OP1_DETUNE_KNOB_PARAM)].getValue();
+    const float detuneCV =
+      inputs[getChannelInputId(channel, CH1_DETUNE_POLY_INPUT)].getPolyVoltage(op);
+    const int detune =
+      static_cast<int>(std::round(clamp(detuneBias + detuneCV * 0.3f, -3.f, 3.f)));
 
+    const float multipleBias =
+      params[getOperatorParamId(channel, op, CH1_OP1_RATIO_KNOB_PARAM)].getValue();
+    const float multipleCV =
+      inputs[getChannelInputId(channel, CH1_MULT_POLY_INPUT)].getPolyVoltage(op);
+
+    // Add CV to the ratio knob bias. 10V spans all 15 MULT steps
     const uint8_t multiple = static_cast<uint8_t>(
-      params[getOperatorParamId(channel, op, CH1_OP1_RATIO_KNOB_PARAM)].getValue());
+      std::round(clamp(multipleBias + multipleCV * 1.5f, 0.f, 15.f)));
 
-    // DT uses sign-magnitude encoding. Bit 2 selects negative detune.
+    // DT uses sign-magnitude encoding. Bit 2 selects negative detune
     const uint8_t detuneValue = detune < 0 ? (0x04 | -detune) : detune;
 
-    // DT/MULT: bits 6-4 = detune, bits 3-0 = frequency multiplier.
+    // DT/MULT: bits 6-4 = detune, bits 3-0 = frequency multiplier
     const uint8_t address = getOperatorRegisterAddress(0x30, channel, op);
     const uint8_t value = (detuneValue << 4) | (multiple & 0x0F);
 

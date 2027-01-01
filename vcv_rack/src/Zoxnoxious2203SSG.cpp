@@ -1013,7 +1013,13 @@ struct Zoxnoxious2203SSGWidget : ModuleWidget {
     addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(22.145, 33.677)), module, Zoxnoxious2203SSG::FREQ_CLIP_LIGHT));
     addChild(createLightCentered<SmallLight<RedGreenBlueLight>>(mm2px(Vec(3.468, 121.665)), module, Zoxnoxious2203SSG::COM_STATUS_LIGHT));
 
-    output2TextField = createWidget<CardTextDisplay>(mm2px(Vec(4.582, 109.05)));
+    output1TextField = createWidget<CardTextDisplay>(mm2px(Vec(4.582, 109.05)));
+    output1TextField->setNumChars(11);
+    output1TextField->box.size = (mm2px(Vec(19.0, 3.236)));
+    output1TextField->setText(module ? &module->output1NameString : NULL);
+    addChild(output1TextField);
+
+    output2TextField = createWidget<CardTextDisplay>(mm2px(Vec(4.582, 94.259)));
     output2TextField->setNumChars(11);
     output2TextField->box.size = (mm2px(Vec(19.0, 3.236)));
     output2TextField->setText(module ? &module->output2NameString : NULL);
@@ -1025,6 +1031,7 @@ struct Zoxnoxious2203SSGWidget : ModuleWidget {
     addChild(envelopeDisplay);
   }
 
+  CardTextDisplay *output1TextField;
   CardTextDisplay *output2TextField;
 
 };
