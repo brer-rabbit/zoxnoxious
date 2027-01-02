@@ -347,6 +347,59 @@ struct Zoxnoxious2203FMMulti : Module {
     }
   }
 
+  void copyChannel(int sourceCh, int destCh) {
+    // setup Undo for the copy of all params
+    auto* action = new history::ComplexAction;
+    action->name = string::f("copy FM channel %d to %d",
+                             sourceCh + 1, destCh + 1);
+
+    // Record the destination parameter's original and replacement values.
+    auto addChange = [this, action](int src, int dst) {
+      const float before = params[dst].getValue();
+      const float after = params[src].getValue();
+
+      if (before == after) {
+        return;
+      }
+
+      auto* change = new history::ParamChange;
+      change->moduleId = getId();
+      change->paramId = dst;
+      change->oldValue = before;
+      change->newValue = after;
+
+      action->push(change);
+    };
+
+    // copy channel parameters, skip frequency so it can vary by channel
+    for (int i = CH1_ALGORITHM_KNOB_PARAM; i <= CH1_FEEDBACK_KNOB_PARAM; ++i) {
+      const auto param = static_cast<ParamId>(i);
+
+      addChange(getChannelParamId(sourceCh, param),
+                getChannelParamId(destCh, param));
+    }
+
+    // all operator parameters are copied
+    for (int op = 0; op < YM2203_NUM_OPERATORS; ++op) {
+      for (int i = 0; i < OP_PARAMS_LEN; ++i) {
+        const auto param = static_cast<ParamId>(CH1_OP1_RATIO_KNOB_PARAM + i);
+
+        addChange(getOperatorParamId(sourceCh, op, param),
+                  getOperatorParamId(destCh, op, param));
+      }
+    }
+
+    // avoid an empty undo history entry
+    if (action->isEmpty()) {
+      delete action;
+      return;
+    }
+
+    // apply the parameter changes and register the undoable operation
+    action->redo();
+    APP->history->push(action);
+  }
+
 
 private:
   // helper functions for configuring parameters
@@ -896,6 +949,31 @@ struct Zoxnoxious2203FMMultiWidget : ModuleWidget {
     // mm2px(Vec(18.0, 3.637))
     addChild(createWidget<Widget>(mm2px(Vec(236.485, 112.682))));
   }
+
+  void appendContextMenu(Menu* menu) override {
+    Zoxnoxious2203FMMulti* module = getModule<Zoxnoxious2203FMMulti>();
+    if (!module) {
+      return;
+    }
+
+    menu->addChild(new MenuSeparator);
+    menu->addChild(createSubmenuItem("Copy Channel", "",
+        [=](Menu* menu) {
+          menu->addChild(createMenuItem("1 -> 2", "",
+                                        [=]() { module->copyChannel(0, 1); }));
+          menu->addChild(createMenuItem("1 -> 3", "",
+                                        [=]() { module->copyChannel(0, 2); }));
+          menu->addChild(createMenuItem("2 -> 1", "",
+                                        [=]() { module->copyChannel(1, 0); }));
+          menu->addChild(createMenuItem("2 -> 3", "",
+                                        [=]() { module->copyChannel(1, 2); }));
+          menu->addChild(createMenuItem("3 -> 1", "",
+                                        [=]() { module->copyChannel(2, 0); }));
+          menu->addChild(createMenuItem("3 -> 2", "",
+                                        [=]() { module->copyChannel(2, 1); }));
+        }));
+  }
+
 };
 
 } // namespace zox
